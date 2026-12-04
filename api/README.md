@@ -87,7 +87,7 @@ The API is configured using environment variables. Copy `.env.example` to `.env`
 | Variable | Default | Description |
 |----------|---------|-------------|
 | `PORT` | `3000` | Port the API server listens on |
-| `NODE_ENV` | `development` | Environment mode (`development`, `production`, `test`) |
+| `NODE_ENV` | `development` | Environment mode (`development`, `production`, `test`). `production`: log level `info` by default, console logs as JSON lines (`docker logs`); `development`: error responses include details |
 
 #### Database Connection
 
@@ -122,7 +122,7 @@ DB_SSL=false
 | Variable | Default | Description |
 |----------|---------|-------------|
 | `CORS_ORIGIN` | `*` | Allowed CORS origins |
-| `LOG_LEVEL` | `debug` | Logging verbosity |
+| `LOG_LEVEL` | `debug` (`info` in production) | Logging verbosity (`error`, `warn`, `info`, `http`, `debug`) |
 | `SITE_URL` | `https://stacindex.org` | Public URL of the STAC Index website, used in `/sitemap.xml` |
 | `PROXY_TIMEOUT` | `5000` | Timeout of `/proxy` requests (ms) |
 | `PROXY_MAX_BYTES` | `1048576` | Maximum response size of `/proxy` requests (bytes) |

@@ -8,7 +8,7 @@ const path = require('path');
  * 1. Structured JSON logging
  * 2. Multiple log levels (error, warn, info, http, debug)
  * 3. File logging with rotation
- * 4. Console logging for development
+ * 4. Console logging (readable in development, JSON lines in production -> docker logs)
  * 5. Request ID tracking
  * 6. Timestamp on all logs
  * 
@@ -102,12 +102,11 @@ const logger = winston.createLogger({
   ]
 });
 
-// Add console transport in development
-if (process.env.NODE_ENV !== 'production') {
-  logger.add(new winston.transports.Console({
-    format: consoleFormat
-  }));
-}
+// Console transport in every environment, so the logs are visible via `docker logs`.
+// Production: one JSON line per entry without color codes; otherwise readable and colored.
+logger.add(new winston.transports.Console({
+  format: process.env.NODE_ENV === 'production' ? structuredFormat : consoleFormat
+}));
 
 /**
  * HTTP request logging middleware
