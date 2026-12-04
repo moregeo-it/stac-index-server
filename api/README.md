@@ -544,7 +544,7 @@ Control the number of results and navigate through pages.
 
 | Parameter | Type | Default | Range | Description |
 |-----------|------|---------|-------|-------------|
-| `limit` | integer | 10 | 1-10000 | Maximum results per page |
+| `limit` | integer | 10 | 1-500 (`MAX_SEARCH_LIMIT`) | Maximum results per page |
 | `token` | integer | 0 | 0+ | Offset (number of results to skip) |
 
 **Pagination workflow:**
@@ -918,6 +918,14 @@ These limits can be configured via environment variables:
 - `MAX_URL_LENGTH`
 - `MAX_HEADER_SIZE`
 - `MAX_BODY_SIZE`
+
+### Collection Search Limit
+
+`MAX_SEARCH_LIMIT` (default `500`) is the largest `limit` a client may request on
+`GET /collections`. Larger values are rejected with `400 InvalidParameterValue`.
+The value also appears in the queryables schema and in the OpenAPI spec
+(`/openapi.yaml`, `/api-docs`). Invalid values (not a positive integer) fall back to 500.
+Changes take effect after restarting the API.
 
 ---
 

@@ -18,7 +18,11 @@
  * - Unknown properties fall back to full_json JSONB column
  */
 
+const { getMaxSearchLimit, getDefaultSearchLimit } = require('./searchLimits');
+
 function buildCollectionsQueryablesSchema(baseUrl, enums = {}) {
+  const maxLimit = getMaxSearchLimit();
+  const defaultLimit = getDefaultSearchLimit();
   const cleanBase = String(baseUrl || '').replace(/\/+$/, '');
   const schemaId = `${cleanBase}/collection-queryables`;
 
@@ -325,11 +329,11 @@ function buildCollectionsQueryablesSchema(baseUrl, enums = {}) {
           format: 'date-time or interval'
         },
         limit: {
-          description: 'Maximum number of results (1-10000, default 10)',
+          description: `Maximum number of results (1-${maxLimit}, default ${defaultLimit})`,
           type: 'integer',
           minimum: 1,
-          maximum: 10000,
-          default: 10
+          maximum: maxLimit,
+          default: defaultLimit
         },
         token: {
           description: 'Pagination offset token (0-based)',

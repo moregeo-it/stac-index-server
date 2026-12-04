@@ -158,7 +158,7 @@ async function runQuery(sql, params = []) {
  *   - q: Free-text search across title, description, keywords
  *   - bbox: Spatial filter as minX,minY,maxX,maxY
  *   - datetime: Temporal filter (ISO8601 single or interval)
- *   - limit: Number of results (default 10, max 10000)
+ *   - limit: Number of results (default 10, max MAX_SEARCH_LIMIT, default 500)
  *   - sortby: Sort by field (+field for ASC, -field for DESC)
  *   - token: Pagination continuation token (offset)
  *   - provider: Provider name — filter by data provider

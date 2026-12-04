@@ -47,6 +47,7 @@ services:
     extends:
       file: api/docker-compose.yml
       service: api
+    restart: unless-stopped
     networks: [stac-network]
     # DB connection comes from root .env; api/.env is only API settings.
     # Root .env is loaded after api/.env, so settings kept in one place

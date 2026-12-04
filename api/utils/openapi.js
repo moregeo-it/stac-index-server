@@ -1,5 +1,6 @@
 const path = require('path');
 const YAML = require('yamljs');
+const { getMaxSearchLimit, getDefaultSearchLimit } = require('../config/searchLimits');
 
 const OPENAPI_PATH = path.join(__dirname, '..', 'docs', 'openapi.yaml');
 
@@ -10,7 +11,26 @@ const OPENAPI_PATH = path.join(__dirname, '..', 'docs', 'openapi.yaml');
  * @throws {Error} When docs/openapi.yaml is missing or not parseable
  */
 function loadOpenApiSpec() {
-  return YAML.load(OPENAPI_PATH);
+  return applySearchLimits(YAML.load(OPENAPI_PATH));
+}
+
+/**
+ * Writes the configured search limits (MAX_SEARCH_LIMIT) into the "limit" query
+ * parameter of GET /collections, so the docs never disagree with the validator.
+ *
+ * @param {object} document - Parsed spec (modified in place)
+ * @returns {object} The same spec
+ */
+function applySearchLimits(document) {
+  const parameters = document?.paths?.['/collections']?.get?.parameters;
+  const limit = Array.isArray(parameters)
+    ? parameters.find(param => param && param.name === 'limit' && param.in === 'query')
+    : null;
+  if (limit && limit.schema) {
+    limit.schema.maximum = getMaxSearchLimit();
+    limit.schema.default = getDefaultSearchLimit();
+  }
+  return document;
 }
 
 /**
@@ -62,4 +82,4 @@ function resolveServers(fileServers, baseUrl) {
   ];
 }
 
-module.exports = { loadOpenApiSpec, specForBaseUrl, toYaml, OPENAPI_PATH };
+module.exports = { loadOpenApiSpec, applySearchLimits, specForBaseUrl, toYaml, OPENAPI_PATH };

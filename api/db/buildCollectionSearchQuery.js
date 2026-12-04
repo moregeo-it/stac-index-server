@@ -56,7 +56,7 @@
  *
  * @param {number} params.limit
  *        Maximum number of rows to return. Already validated to be
- *        within [1, 10000]. Translated to LIMIT $n.
+ *        within [1, MAX_SEARCH_LIMIT] (env, default 500). Translated to LIMIT $n.
  *
  * @param {number} params.token
  *        Offset for pagination (0-based). Translated to OFFSET $n.

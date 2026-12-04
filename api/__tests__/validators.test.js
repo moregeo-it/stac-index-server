@@ -253,9 +253,9 @@ describe('Collection Search Parameter Validators', () => {
     });
 
     it('should accept limit at maximum boundary', () => {
-      const result = validateLimit('10000');
+      const result = validateLimit('500');
       expect(result.valid).toBe(true);
-      expect(result.normalized).toBe(10000);
+      expect(result.normalized).toBe(500);
     });
 
     it('should reject limit less than 1', () => {
@@ -271,9 +271,9 @@ describe('Collection Search Parameter Validators', () => {
     });
 
     it('should reject limit exceeding maximum', () => {
-      const result = validateLimit('10001');
+      const result = validateLimit('501');
       expect(result.valid).toBe(false);
-      expect(result.error).toContain('must not exceed 10000');
+      expect(result.error).toContain('must not exceed 500');
     });
 
     it('should reject non-numeric limit', () => {

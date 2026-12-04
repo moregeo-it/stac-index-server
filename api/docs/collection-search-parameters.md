@@ -91,7 +91,7 @@ GET /collections?datetime=2020-06-01/..
 
 **Constraints:**
 - Minimum: 1
-- Maximum: 10000
+- Maximum: 500 (configurable on the server via `MAX_SEARCH_LIMIT`)
 - Default: 10
 
 **Examples:**

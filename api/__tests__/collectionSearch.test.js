@@ -122,12 +122,12 @@ describe('Collection Search API - Query Parameters', () => {
 
     it('should reject limit exceeding maximum', async () => {
       const response = await request(app)
-        .get('/collections?limit=10001')
+        .get('/collections?limit=501')
         .expect(400);
       
       expect(response.body.code).toBe('InvalidParameterValue');
       expect(response.body.description).toContain('limit');
-      expect(response.body.description).toContain('10000');
+      expect(response.body.description).toContain('500');
     });
 
     it('should reject non-numeric limit', async () => {

@@ -7,6 +7,8 @@
  * - normalized: the normalized/parsed value (if valid)
  */
 
+const { getMaxSearchLimit, getDefaultSearchLimit } = require('../config/searchLimits');
+
 /**
  * Validates the 'q' (free-text search) parameter
  * @param {string} q - Free text search query
@@ -156,7 +158,7 @@ function isValidISO8601(dateString) {
  * @returns {Object} { valid: boolean, error?: string, normalized?: number }
  */
 function validateLimit(limit) {
-  if (!limit) return { valid: true, normalized: 10 }; // default value
+  if (!limit) return { valid: true, normalized: getDefaultSearchLimit() }; // default value
   
   // Check if limit contains a decimal point (reject floats)
   if (typeof limit === 'string' && limit.includes('.')) {
@@ -173,8 +175,9 @@ function validateLimit(limit) {
     return { valid: false, error: 'Parameter "limit" must be at least 1' };
   }
   
-  if (num > 10000) {
-    return { valid: false, error: 'Parameter "limit" must not exceed 10000' };
+  const maxLimit = getMaxSearchLimit(); // MAX_SEARCH_LIMIT (env)
+  if (num > maxLimit) {
+    return { valid: false, error: `Parameter "limit" must not exceed ${maxLimit}` };
   }
   
   return { valid: true, normalized: num };

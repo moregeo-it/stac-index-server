@@ -27,7 +27,7 @@ const { ErrorResponses } = require('../utils/errorResponse');
  * - q: Free-text search
  * - bbox: Bounding box spatial filter
  * - datetime: Temporal filter (ISO8601)
- * - limit: Result limit (default 10, max 10000)
+ * - limit: Result limit (default 10, max MAX_SEARCH_LIMIT, default 500)
  * - sortby: Sort specification (+/-field)
  * - token: Pagination continuation token
  * - provider: Provider name — filter by data provider
