@@ -135,6 +135,17 @@ All scripts in the `./init/` folder are automatically executed on first start in
 | `06_triggers.sql` | Creates triggers for full-text search |
 | `07_tables_stac_index.sql` | Creates STAC Index tables (`catalogs`, `ecosystem`, `tutorials`) |
 | `08_tables_crawl_cycle.sql` | Creates `crawl_cycle` / `crawl_cycle_source` for the resumable weekly full re-crawl |
+| `09_collection_catalog_link.sql` | Adds `collection.crawllog_catalog_id`: the registered catalog/API a collection was crawled from |
+
+### Linking collections to their catalog (existing database)
+
+The crawler stores the catalog/API each collection was crawled from in `collection.crawllog_catalog_id` (references `crawllog_catalog`, which holds the catalog's slug and URL). The API uses it for `GET /index/catalogs/{slug}`. Apply the script to a running database **before** deploying the new crawler, otherwise it fails to save collections:
+
+```bash
+docker exec -i stac_db sh -c 'psql -U "$POSTGRES_USER" -d "$POSTGRES_DB"' < init/09_collection_catalog_link.sql
+```
+
+The script is idempotent. It also links existing collections whose `stac_id` has the `<slug>_` prefix. All others are linked on their next crawl; until then the API falls back to matching their `source_url`. Clearing the crawl log sets the link to `NULL` (collections are kept) until the next crawl.
 
 ### Adding the crawl cycle tables to an existing database
 
@@ -157,6 +168,13 @@ Grant the API and crawler users access afterwards (on a fresh setup this is hand
 ```sql
 GRANT SELECT ON catalogs, ecosystem, tutorials TO stac_api;
 GRANT SELECT, INSERT, UPDATE, DELETE ON catalogs, ecosystem, tutorials TO stac_crawler;
+```
+
+The API user `stac_api` is read-only except for these three tables: the legacy endpoint `POST /add` inserts new submissions (no UPDATE/DELETE). `07_tables_stac_index.sql` grants this itself when the role exists; for reference:
+
+```sql
+GRANT INSERT ON catalogs, ecosystem, tutorials TO stac_api;
+GRANT USAGE ON SEQUENCE catalogs_id_seq, ecosystem_id_seq, tutorials_id_seq TO stac_api;
 ```
 
 ### Importing existing STAC Index data

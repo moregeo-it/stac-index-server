@@ -19,6 +19,8 @@ A centralized platform for managing, indexing, and providing STAC (SpatioTempora
    - [Single Collection](#single-collection)
    - [Queryables](#queryables)
    - [Health Check](#health-check)
+   - [Registered Catalogs (STAC)](#registered-catalogs-stac)
+   - [Legacy STAC Index Endpoints](#legacy-stac-index-endpoints)
 3. [Query Parameters](#query-parameters)
    - [Free-Text Search](#free-text-search-q)
    - [Bounding Box](#bounding-box-bbox)
@@ -121,6 +123,9 @@ DB_SSL=false
 |----------|---------|-------------|
 | `CORS_ORIGIN` | `*` | Allowed CORS origins |
 | `LOG_LEVEL` | `debug` | Logging verbosity |
+| `SITE_URL` | `https://stacindex.org` | Public URL of the STAC Index website, used in `/sitemap.xml` |
+| `PROXY_TIMEOUT` | `5000` | Timeout of `/proxy` requests (ms) |
+| `PROXY_MAX_BYTES` | `1048576` | Maximum response size of `/proxy` requests (bytes) |
 
 ### Running the Server
 
@@ -418,6 +423,45 @@ curl http://localhost:3000/health
 |-------------|---------|
 | 200 | Service is healthy and ready |
 | 503 | Service is alive but degraded (database unavailable) |
+
+### Registered Catalogs (STAC)
+
+```
+GET /index/catalogs
+GET /index/catalogs/{slug}
+```
+
+The catalogs and APIs registered in the STAC Index as valid STAC Catalogs. The landing page links `/index/catalogs` via `rel="child"`, which has one `child` link per registered catalog. A registered catalog (`/index/catalogs/{slug}`) links to:
+
+- `via`: the original STAC Catalog/API
+- `child`: the collections the crawler harvested from it. The crawler stores this relation in `collection.crawllog_catalog_id` (see [db/README.md](../db/README.md#linking-collections-to-their-catalog-existing-database)). Collections crawled before that column existed are assigned by their id (`{slug}_{id}`) or, without such a prefix, by the URL they were crawled from (`source_url` below the catalog's folder or API root; for nested catalogs the most specific one wins).
+- `alternate`: the same entry in the legacy format (`/catalogs/{slug}`)
+
+Index-specific fields use the prefix `stac_index:` (`stac_index:url`, `stac_index:is_api`, `stac_index:access`, `stac_index:access_info`).
+
+### Legacy STAC Index Endpoints
+
+The endpoints of the previous STAC Index API ([moregeo-it/stac-index](https://github.com/moregeo-it/stac-index), formerly served at `https://stacindex.org/api`) are served unchanged: same paths, same response bodies, and errors as `{"error": "<message>"}`. Existing clients (the stacindex.org website, the crawler, third-party scripts) keep working. These responses are not STAC (e.g. `id` is an integer); use `/index/catalogs` for STAC.
+
+| Endpoint | Description |
+|----------|-------------|
+| `GET /catalogs` | All registered catalogs and APIs, sorted by title |
+| `GET /catalogs/{slug}` | A single catalog/API |
+| `GET /ecosystem` | Software and tools |
+| `GET /tutorials` | Tutorials |
+| `GET /newest` | The 3 newest entries of each list |
+| `GET /languages` | Programming languages for ecosystem submissions |
+| `GET /spoken_languages` | Spoken languages (ISO 639-1) for tutorial submissions |
+| `GET /tags` | Tutorial tags |
+| `POST /add` | Submit a catalog, API, ecosystem entry or tutorial |
+| `GET /proxy?<url-encoded URL>` | CORS proxy for STAC Catalogs/APIs; rewrites navigation links to go through the proxy |
+| `GET /sitemap.xml` | Sitemap of the STAC Index website |
+
+The email address of a submission is stored but never returned.
+
+**Outbound requests:** `POST /add` (fetches public and protected catalogs) and `/proxy` only request `http`/`https` URLs to public hosts. Private, loopback, link-local (incl. cloud metadata) and other reserved addresses are rejected, also after DNS resolution and on every redirect. Response size and time are limited.
+
+**Database:** `POST /add` needs `INSERT` on `catalogs`, `ecosystem` and `tutorials` for the API user, see [db/README.md](../db/README.md#adding-the-stac-index-tables-to-an-existing-database).
 
 ---
 

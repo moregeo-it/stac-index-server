@@ -432,6 +432,334 @@ paths:
                     href: "http://localhost:3000/health"
                     type: "application/json"
 
+  /index/catalogs:
+    get:
+      summary: Registered catalogs and APIs (STAC)
+      description: |
+        STAC Catalog with one `child` link per STAC Catalog or API registered in
+        the STAC Index. Linked from the landing page via `rel=child`.
+        The same entries are available in the legacy format at `/catalogs`.
+      operationId: getIndexCatalogs
+      tags:
+        - STAC Index
+      responses:
+        '200':
+          description: STAC Catalog
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/StacCatalog'
+        '500':
+          description: Internal server error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+
+  /index/catalogs/{slug}:
+    get:
+      summary: Registered catalog or API (STAC)
+      description: |
+        A registered catalog or API as STAC Catalog. Links:
+        - `via`: the original STAC Catalog/API
+        - `child`: the collections the crawler harvested from it (`/collections/{id}`)
+        - `alternate`: the entry in the legacy format (`/catalogs/{slug}`)
+
+        Index-specific fields use the prefix `stac_index:`.
+      operationId: getIndexCatalog
+      tags:
+        - STAC Index
+      parameters:
+        - $ref: '#/components/parameters/Slug'
+      responses:
+        '200':
+          description: STAC Catalog
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/StacCatalog'
+        '404':
+          description: No catalog with the given slug
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+
+  /catalogs:
+    get:
+      summary: Registered catalogs and APIs (legacy)
+      description: |
+        All registered STAC Catalogs and APIs, sorted by title.
+        Legacy STAC Index format (not STAC), kept for backward compatibility.
+        For a STAC representation see `/index/catalogs`.
+      operationId: getLegacyCatalogs
+      tags:
+        - Legacy STAC Index
+      responses:
+        '200':
+          description: List of catalogs
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: '#/components/schemas/LegacyCatalog'
+        '500':
+          $ref: '#/components/responses/LegacyError'
+
+  /catalogs/{slug}:
+    get:
+      summary: Registered catalog or API (legacy)
+      operationId: getLegacyCatalog
+      tags:
+        - Legacy STAC Index
+      parameters:
+        - $ref: '#/components/parameters/Slug'
+      responses:
+        '200':
+          description: Catalog
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/LegacyCatalog'
+        '404':
+          $ref: '#/components/responses/LegacyError'
+
+  /ecosystem:
+    get:
+      summary: STAC ecosystem (legacy)
+      description: Software and tools for STAC, sorted by title.
+      operationId: getLegacyEcosystem
+      tags:
+        - Legacy STAC Index
+      responses:
+        '200':
+          description: List of ecosystem entries
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: '#/components/schemas/LegacyEcosystem'
+        '500':
+          $ref: '#/components/responses/LegacyError'
+
+  /tutorials:
+    get:
+      summary: STAC tutorials (legacy)
+      description: Tutorials and learning resources about STAC, sorted by title.
+      operationId: getLegacyTutorials
+      tags:
+        - Legacy STAC Index
+      responses:
+        '200':
+          description: List of tutorials
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: '#/components/schemas/LegacyTutorial'
+        '500':
+          $ref: '#/components/responses/LegacyError'
+
+  /newest:
+    get:
+      summary: Newest entries (legacy)
+      description: The three most recently added entries of each list.
+      operationId: getLegacyNewest
+      tags:
+        - Legacy STAC Index
+      responses:
+        '200':
+          description: Newest entries
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  ecosystem:
+                    type: array
+                    items:
+                      $ref: '#/components/schemas/LegacyEcosystem'
+                  data:
+                    type: array
+                    items:
+                      $ref: '#/components/schemas/LegacyCatalog'
+                  tutorials:
+                    type: array
+                    items:
+                      $ref: '#/components/schemas/LegacyTutorial'
+        '500':
+          $ref: '#/components/responses/LegacyError'
+
+  /languages:
+    get:
+      summary: Programming languages (legacy)
+      description: Programming languages accepted for ecosystem submissions.
+      operationId: getLegacyLanguages
+      tags:
+        - Legacy STAC Index
+      responses:
+        '200':
+          description: List of language names
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  type: string
+
+  /spoken_languages:
+    get:
+      summary: Spoken languages (legacy)
+      description: Languages (ISO 639-1) accepted for tutorial submissions.
+      operationId: getLegacySpokenLanguages
+      tags:
+        - Legacy STAC Index
+      responses:
+        '200':
+          description: List of languages
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  type: object
+                  properties:
+                    code:
+                      type: string
+                      example: en
+                    name:
+                      type: string
+                      example: English
+
+  /tags:
+    get:
+      summary: Tutorial tags (legacy)
+      operationId: getLegacyTags
+      tags:
+        - Legacy STAC Index
+      responses:
+        '200':
+          description: List of tags
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  type: string
+
+  /add:
+    post:
+      summary: Submit an entry (legacy)
+      description: |
+        Submits a STAC Catalog, STAC API, ecosystem entry or tutorial.
+        For public and protected catalogs/APIs the URL is fetched and must return
+        a STAC Catalog. The email address is stored but never returned.
+        Only http(s) URLs to public hosts are accepted.
+      operationId: postLegacyAdd
+      tags:
+        - Legacy STAC Index
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [type, url, title, summary]
+              properties:
+                type:
+                  type: string
+                  enum: [catalog, api, ecosystem, tutorial]
+                url:
+                  type: string
+                  format: uri
+                title:
+                  type: string
+                  description: 3-75 characters (tutorials 3-200), unless taken verbatim from the catalog
+                summary:
+                  type: string
+                  description: 50-500 characters, unless taken verbatim from the catalog's description
+                email:
+                  type: string
+                  format: email
+                slug:
+                  type: string
+                  pattern: '^[a-z0-9-]{3,50}$'
+                  description: Catalogs/APIs only
+                access:
+                  type: string
+                  enum: [public, protected, private]
+                  default: public
+                  description: Catalogs/APIs only
+                accessInfo:
+                  type: string
+                  description: Catalogs/APIs only, required (100-1000 characters) unless access is public
+                categories:
+                  type: array
+                  items:
+                    type: string
+                    enum: [API, CLI, Client, Data Creation, Data Processing, Other, Server, Static, Validation, Visualization]
+                  description: Ecosystem only, at least one
+                language:
+                  type: string
+                  description: Ecosystem - programming language (see /languages); tutorial - language code (see /spoken_languages)
+                tags:
+                  type: array
+                  items:
+                    type: string
+                  description: Tutorials only, at least one
+      responses:
+        '200':
+          description: The created entry
+          content:
+            application/json:
+              schema:
+                oneOf:
+                  - $ref: '#/components/schemas/LegacyCatalog'
+                  - $ref: '#/components/schemas/LegacyEcosystem'
+                  - $ref: '#/components/schemas/LegacyTutorial'
+        '400':
+          $ref: '#/components/responses/LegacyError'
+
+  /proxy:
+    get:
+      summary: CORS proxy for STAC (legacy)
+      description: |
+        Fetches a STAC Catalog/API given as URL-encoded query string
+        (`/proxy?https%3A%2F%2Fexample.com%2Fcatalog.json`) and rewrites the
+        navigation links (`self`, `root`, `parent`, `child`, `item`, `items`,
+        `collection`, `data`) to go through the proxy.
+        Only http(s) URLs to public hosts are allowed; timeout and size are limited
+        (`PROXY_TIMEOUT`, `PROXY_MAX_BYTES`).
+      operationId: getLegacyProxy
+      tags:
+        - Legacy STAC Index
+      responses:
+        '200':
+          description: The proxied STAC object
+          content:
+            application/json:
+              schema:
+                type: object
+        '400':
+          $ref: '#/components/responses/LegacyError'
+
+  /sitemap.xml:
+    get:
+      summary: Sitemap of the STAC Index website (legacy)
+      operationId: getLegacySitemap
+      tags:
+        - Legacy STAC Index
+      responses:
+        '200':
+          description: Sitemap
+          content:
+            application/xml:
+              schema:
+                type: string
+
 components:
   schemas:
     LandingPage:
@@ -776,6 +1104,149 @@ components:
           format: date-time
           description: Error timestamp
 
+    StacCatalog:
+      type: object
+      required: [type, stac_version, id, description, links]
+      properties:
+        type:
+          type: string
+          enum: [Catalog]
+        stac_version:
+          type: string
+        id:
+          type: string
+        title:
+          type: string
+        description:
+          type: string
+        created:
+          type: string
+          format: date-time
+        updated:
+          type: string
+          format: date-time
+        stac_index:url:
+          type: string
+          format: uri
+        stac_index:is_api:
+          type: boolean
+        stac_index:access:
+          type: string
+          enum: [public, protected, private]
+        stac_index:access_info:
+          type: string
+          nullable: true
+        links:
+          type: array
+          items:
+            $ref: '#/components/schemas/Link'
+
+    LegacyCatalog:
+      type: object
+      properties:
+        id:
+          type: integer
+        url:
+          type: string
+          format: uri
+        slug:
+          type: string
+        title:
+          type: string
+        summary:
+          type: string
+        access:
+          type: string
+          enum: [public, protected, private]
+        created:
+          type: string
+          format: date-time
+        updated:
+          type: string
+          format: date-time
+        isPrivate:
+          type: boolean
+          description: true unless access is public
+        isApi:
+          type: boolean
+        accessInfo:
+          type: string
+          nullable: true
+
+    LegacyEcosystem:
+      type: object
+      properties:
+        id:
+          type: integer
+        url:
+          type: string
+          format: uri
+        title:
+          type: string
+        summary:
+          type: string
+        categories:
+          type: array
+          items:
+            type: string
+        created:
+          type: string
+          format: date-time
+        updated:
+          type: string
+          format: date-time
+        language:
+          type: string
+          nullable: true
+
+    LegacyTutorial:
+      type: object
+      properties:
+        id:
+          type: integer
+        url:
+          type: string
+          format: uri
+        title:
+          type: string
+        summary:
+          type: string
+        tags:
+          type: array
+          items:
+            type: string
+        created:
+          type: string
+          format: date-time
+        updated:
+          type: string
+          format: date-time
+        language:
+          type: string
+
+  parameters:
+    Slug:
+      name: slug
+      in: path
+      required: true
+      description: Slug of a registered catalog or API
+      schema:
+        type: string
+      example: earth-search
+
+  responses:
+    LegacyError:
+      description: Error (legacy format)
+      content:
+        application/json:
+          schema:
+            type: object
+            properties:
+              error:
+                type: string
+          example:
+            error: "Catalog with slug 'foo' doesn't exist"
+
 tags:
   - name: STAC Core
     description: STAC API Core endpoints (Landing Page, Conformance)
@@ -785,6 +1256,10 @@ tags:
     description: Queryable properties for CQL2 filter expressions
   - name: Health
     description: Health check and monitoring endpoints
+  - name: STAC Index
+    description: STAC representation of the catalogs and APIs registered in the STAC Index
+  - name: Legacy STAC Index
+    description: Endpoints of the previous STAC Index API (stacindex.org/api), unchanged response format
 
 externalDocs:
   description: STAC Index API Documentation

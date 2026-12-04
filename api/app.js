@@ -20,6 +20,8 @@ const conformanceRouter = require('./routes/conformance');
 const collectionsRouter = require('./routes/collections');
 const queryablesRouter = require('./routes/queryables');
 const healthRouter = require('./routes/health');
+const indexCatalogsRouter = require('./routes/indexCatalogs');
+const legacyRouter = require('./routes/legacy');
 
 const app = express();
 
@@ -94,6 +96,11 @@ app.use('/conformance', conformanceRouter);
 app.use('/collections', collectionsRouter);
 app.use('/collection-queryables', queryablesRouter);
 app.use('/health', healthRouter);
+app.use('/index/catalogs', indexCatalogsRouter);
+
+// Legacy STAC Index endpoints (/catalogs, /ecosystem, /tutorials, /add, /proxy, ...)
+// with their original response format, see routes/legacy.js
+app.use('/', legacyRouter);
 
 // 404 handler - must be after all routes
 app.use((req, res, next) => {

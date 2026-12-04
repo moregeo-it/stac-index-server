@@ -26,11 +26,13 @@ import db from '../utils/db.js';
  * @returns {Promise<Object>} Crawl results with collections and statistics
  */
 async function crawlSingleDomain(catalogs, domain, config = {}) {
-    // Set unique storage directory for this crawler to avoid conflicts
+    // Own Crawlee configuration (and with it its own in-memory storage and request queue) per
+    // crawler. With the global configuration all crawlers of the process share ONE default
+    // request queue, which remembers every URL ever handled: in the next crawl cycle these URLs
+    // are dropped as duplicates (0/0 requests) and the source is still marked as completed.
     const safeDomain = domain.replace(/[^a-zA-Z0-9]/g, '_');
     const storageDir = `/tmp/crawlee-catalog-${safeDomain}-${Date.now()}-${Math.random().toString(36).slice(2)}`;
-    Configuration.getGlobalConfig().set('storageDir', storageDir);
-    Configuration.getGlobalConfig().set('persistStorage', false);
+    const crawleeConfig = new Configuration({ storageDir, persistStorage: false });
     
     const timeoutSecs = config.timeout && config.timeout !== Infinity 
         ? Math.ceil(config.timeout / 1000) 
@@ -70,7 +72,20 @@ async function crawlSingleDomain(catalogs, domain, config = {}) {
         return 'CATALOG';
     }
 
-    async function ensureDbQueueBuffer(crawler, log) {
+    // DB queue rows stay in crawllog_collection until they are processed (see
+    // db.claimCollectionQueueBatch); this cursor keeps one run from claiming a row twice
+    let lastClaimedQueueId = 0;
+    let queueRefill = null;
+
+    function ensureDbQueueBuffer(crawler, log) {
+        // Request handlers run concurrently: only one refill at a time
+        if (!queueRefill) {
+            queueRefill = refillFromDbQueue(crawler, log).finally(() => { queueRefill = null; });
+        }
+        return queueRefill;
+    }
+
+    async function refillFromDbQueue(crawler, log) {
         if (!crawler?.requestQueue?.getInfo) return;
 
         const info = await crawler.requestQueue.getInfo();
@@ -84,9 +99,11 @@ async function crawlSingleDomain(catalogs, domain, config = {}) {
         const batch = await db.claimCollectionQueueBatch({ 
             limit: toFetch, 
             isApi: false,
-            crawllogCatalogIds: domainCatalogIds.length > 0 ? domainCatalogIds : undefined
+            crawllogCatalogIds: domainCatalogIds.length > 0 ? domainCatalogIds : undefined,
+            afterId: lastClaimedQueueId
         });
         if (batch.length === 0) return;
+        lastClaimedQueueId = batch[batch.length - 1].id;
 
         const requests = batch.map((item, idx) => ({
             url: item.url,
@@ -181,8 +198,15 @@ async function crawlSingleDomain(catalogs, domain, config = {}) {
                 log.warning(`${indent}   Error: ${error.message}`);
             }
 
+            // Retries are exhausted: the URL is done for this run, so it must not stay in the DB
+            // queue (it is rediscovered from the source root in the next full re-crawl)
+            try {
+                await db.removeFromCollectionQueue(request.url);
+            } catch (err) {
+                log.warning(`${indent}Failed to remove failed URL from queue: ${err.message}`);
+            }
         }
-    });
+    }, crawleeConfig);
 
     // Seed the crawler with catalog requests for this domain
     const initialRequests = catalogs
@@ -207,16 +231,30 @@ async function crawlSingleDomain(catalogs, domain, config = {}) {
     globalStats.domainStarted(domain);
     
     console.log(`  [${domain}] Starting: ${initialRequests.length} catalogs, max ${rateLimits.maxRequestsPerMinute} req/min, ${concurrency} concurrent`);
-    await crawler.run();
+    try {
+        await crawler.run();
+    } finally {
+        // Free the in-memory queue of this domain (it holds every handled request)
+        await crawler.requestQueue?.drop().catch(() => {});
+    }
     
     // Flush any remaining collections to database
     const finalFlush = await flushCollectionsToDb(results, crawleeLog, true);
     results.stats.collectionsSaved += finalFlush.saved;
     results.stats.collectionsFailed += finalFlush.failed;
 
+    // A source that had something to crawl but where not a single request was handled was not
+    // crawled at all (e.g. requests dropped by the queue) -> do not mark it as completed,
+    // otherwise its collections are deactivated at the end of the cycle
+    const handledRequests = results.stats.totalRequests + results.stats.failedRequests;
+    const nothingCrawled = initialRequests.length > 0 && handledRequests === 0;
+    if (nothingCrawled) {
+        console.warn(`  [${domain}] WARNING: no request was handled, sources are NOT marked as completed`);
+    }
+
     // crawler.run() only returns once this domain's queue is drained, so every source of this
     // domain is completely crawled -> record it in the crawl cycle (resume after container stop)
-    if (config.cycleId) {
+    if (config.cycleId && !nothingCrawled) {
         try {
             await db.markSourcesCompleted(config.cycleId, catalogs.map(item => item.crawllogCatalogId));
         } catch (err) {

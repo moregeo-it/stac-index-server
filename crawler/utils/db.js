@@ -460,55 +460,54 @@ async function getPendingCollectionSeeds(options = {}) {
 }
 
 /**
- * Claim and remove a batch of pending collection URLs from crawllog_collection
- * Used to feed the in-memory queue in controlled batches
+ * Claim a batch of pending collection URLs from crawllog_collection
+ * Used to feed the in-memory queue in controlled batches.
+ *
+ * The rows are NOT removed here: a row stays in the table until its URL was processed
+ * (collection saved, already crawled in this cycle, or failed permanently), see
+ * removeFromCollectionQueue. If the container stops in between, the URLs are still in the
+ * DB queue and are crawled when the run is resumed.
+ * To not hand out the same rows twice within one run, the caller keeps a cursor: only rows
+ * with an id greater than afterId are returned (rows are ordered by id).
  * @param {Object} options
  * @param {number} options.limit - Maximum number of URLs to claim
  * @param {boolean} options.isApi - If provided, filter by API status
- * @returns {Promise<Array>} Array of claimed queue items
+ * @param {Array<number>} options.crawllogCatalogIds - If provided, only rows of these sources
+ * @param {number} options.afterId - Only rows with an id greater than this (cursor, default 0)
+ * @returns {Promise<Array>} Array of claimed queue items (with id, ordered by id)
  */
-async function claimCollectionQueueBatch({ limit = 900, isApi, crawllogCatalogIds } = {}) {
+async function claimCollectionQueueBatch({ limit = 900, isApi, crawllogCatalogIds, afterId = 0 } = {}) {
   if (!limit || limit <= 0) return [];
 
-  const params = [];
-  let apiFilter = '';
-  let catalogFilter = '';
-  let limitParam = '$1';
+  const params = [afterId || 0];
+  const filters = [];
 
   if (isApi !== undefined) {
-    apiFilter = 'AND c.is_api = $1';
     params.push(isApi);
-    limitParam = '$2';
+    filters.push(`AND c.is_api = $${params.length}`);
   }
 
   if (Array.isArray(crawllogCatalogIds) && crawllogCatalogIds.length > 0) {
     params.push(crawllogCatalogIds);
-    catalogFilter = `AND cc.crawllog_catalog_id = ANY($${params.length})`;
-    limitParam = `$${params.length + 1}`;
+    filters.push(`AND cc.crawllog_catalog_id = ANY($${params.length})`);
   }
 
   params.push(limit);
 
   const query = `
-    WITH cte AS (
-      SELECT cc.id
-      FROM crawllog_collection cc
-      JOIN crawllog_catalog c ON c.id = cc.crawllog_catalog_id
-      WHERE cc.source_url IS NOT NULL
-      ${apiFilter}
-      ${catalogFilter}
-      ORDER BY cc.id
-      LIMIT ${limitParam}
-    )
-    DELETE FROM crawllog_collection cc
-    USING cte, crawllog_catalog c
-    WHERE cc.id = cte.id
-      AND c.id = cc.crawllog_catalog_id
-    RETURNING cc.source_url, cc.crawllog_catalog_id, c.slug, c.is_api;
+    SELECT cc.id, cc.source_url, cc.crawllog_catalog_id, c.slug, c.is_api
+    FROM crawllog_collection cc
+    JOIN crawllog_catalog c ON c.id = cc.crawllog_catalog_id
+    WHERE cc.source_url IS NOT NULL
+      AND cc.id > $1
+      ${filters.join('\n      ')}
+    ORDER BY cc.id
+    LIMIT $${params.length}
   `;
 
   const result = await pool.query(query, params);
   return result.rows.map(row => ({
+    id: row.id,
     url: row.source_url,
     crawllogCatalogId: row.crawllog_catalog_id,
     slug: row.slug,
@@ -728,6 +727,10 @@ async function _insertOrUpdateCollectionInternal(collection) {
       isApi = !sourceUrl.toLowerCase().endsWith('.json');
     }
     
+    // Registered catalog/API the collection was crawled from (crawllog_catalog.id).
+    // Lets the API list the collections of a catalog (GET /index/catalogs/{slug}).
+    const crawllogCatalogId = Number.isInteger(collection.crawllogCatalogId) ? collection.crawllogCatalogId : null;
+
     let collectionId;
     if (existingCollection.rows.length > 0) {
       // Update existing collection
@@ -746,6 +749,7 @@ async function _insertOrUpdateCollectionInternal(collection) {
           source_url = $10,
           full_json = $11,
           is_api = $12,
+          crawllog_catalog_id = COALESCE($14, crawllog_catalog_id),
           updated_at = now()
          WHERE id = $13`,
         [
@@ -761,7 +765,8 @@ async function _insertOrUpdateCollectionInternal(collection) {
           sourceUrl,
           JSON.stringify(fullJsonData),
           isApi,
-          collectionId
+          collectionId,
+          crawllogCatalogId
         ]
       );
     } else {
@@ -771,9 +776,9 @@ async function _insertOrUpdateCollectionInternal(collection) {
         `INSERT INTO collection (
           stac_id, stac_version, title, description, license,
           spatial_extent, temporal_extent_start, temporal_extent_end,
-          is_active, source_url, full_json, is_api
+          is_active, source_url, full_json, is_api, crawllog_catalog_id
         )
-        VALUES ($1, $2, $3, $4, $5, ST_GeomFromEWKT($6), $7, $8, $9, $10, $11, $12)
+        VALUES ($1, $2, $3, $4, $5, ST_GeomFromEWKT($6), $7, $8, $9, $10, $11, $12, $13)
         RETURNING id`,
         [
           stacId,
@@ -787,7 +792,8 @@ async function _insertOrUpdateCollectionInternal(collection) {
           true, // is_active
           sourceUrl,
           JSON.stringify(fullJsonData),
-          isApi
+          isApi,
+          crawllogCatalogId
         ]
       );
       collectionId = collectionResult.rows[0].id;

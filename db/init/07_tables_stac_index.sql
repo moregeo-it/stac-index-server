@@ -51,3 +51,15 @@ CREATE TABLE IF NOT EXISTS tutorials (
     updated TIMESTAMP WITH TIME ZONE NOT NULL,
     language CHAR(2) NOT NULL
 );
+
+-- The API user is read-only except for submissions via the legacy endpoint
+-- POST /add, which inserts into these three tables (no UPDATE/DELETE).
+-- Skipped if the role doesn't exist (e.g. when run against another setup).
+DO $$
+BEGIN
+    IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'stac_api') THEN
+        GRANT INSERT ON catalogs, ecosystem, tutorials TO stac_api;
+        GRANT USAGE ON SEQUENCE catalogs_id_seq, ecosystem_id_seq, tutorials_id_seq TO stac_api;
+    END IF;
+END
+$$;

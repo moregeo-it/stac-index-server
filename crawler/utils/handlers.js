@@ -255,6 +255,12 @@ export async function handleCatalog({ request, json, crawler, log, indent, resul
         const alreadyCrawled = await db.isCollectionUrlCrawled(request.url);
         if (alreadyCrawled) {
             log.info(`${indent}Skipping already-crawled collection: ${stacCatalog.id} (resume mode)`);
+            // Done for this cycle: the URL must not stay in the DB queue
+            try {
+                await db.removeFromCollectionQueue(request.url);
+            } catch (err) {
+                log.warning(`${indent}Failed to remove collection URL from queue: ${err.message}`);
+            }
             try {
                 if (typeof db.markCatalogCrawled === 'function') {
                     await db.markCatalogCrawled(crawllogCatalogId);
@@ -549,6 +555,19 @@ export async function handleCollections({ request, json, crawler, log, indent, r
                 collection.crawledUrl = `${baseUrl}/collections/${collection.id}`;
             }
 
+            // Skip if this URL was already crawled (pause/resume support); a leftover DB queue
+            // entry for it is removed, as it is done for this cycle
+            const alreadyCrawled = await db.isCollectionUrlCrawled(collection.crawledUrl);
+            if (alreadyCrawled) {
+                skippedCount++;
+                try {
+                    await db.removeFromCollectionQueue(collection.crawledUrl);
+                } catch (err) {
+                    log.warning(`${indent}Failed to remove collection URL from queue: ${err.message}`);
+                }
+                continue;
+            }
+
             // Persist discovered collection URL in crawllog_collection queue
             try {
                 if (typeof db.enqueueCollectionUrl === 'function') {
@@ -559,13 +578,6 @@ export async function handleCollections({ request, json, crawler, log, indent, r
                 }
             } catch (err) {
                 log.warning(`${indent}Failed to enqueue collection URL: ${err.message}`);
-            }
-            
-            // Skip if this URL was already crawled (pause/resume support)
-            const alreadyCrawled = await db.isCollectionUrlCrawled(collection.crawledUrl);
-            if (alreadyCrawled) {
-                skippedCount++;
-                continue;
             }
             
             // Mark collection as API or static catalog based on context

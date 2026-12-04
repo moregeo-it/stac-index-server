@@ -105,7 +105,7 @@ The crawler can be configured using environment variables, CLI arguments, or a c
 | Option | CLI Flag | Environment Variable | Default | Description |
 |--------|----------|---------------------|---------|-------------|
 | Parallel Domains | `-p, --parallel-domains` | `PARALLEL_DOMAINS` | `2` | Number of domains to crawl in parallel |
-| RPM per Domain | `--rpm-per-domain` | `MAX_REQUESTS_PER_MINUTE_PER_DOMAIN` | `60` | Max requests per minute per domain |
+| RPM per Domain | `--rpm-per-domain` | `MAX_REQUESTS_PER_MINUTE_PER_DOMAIN` | `120` | Max requests per minute per domain |
 | Concurrency per Domain | `--concurrency-per-domain` | `MAX_CONCURRENCY_PER_DOMAIN` | `5` | Max concurrent requests per domain |
 
 #### Legacy Rate Limiting (still supported)
@@ -825,7 +825,7 @@ The defaults are optimized for 2GB RAM servers. Control parallel processing via 
 | Setting | Default | Description |
 |---------|---------|-------------|
 | `PARALLEL_DOMAINS` | `2` | Number of domains to process simultaneously |
-| `MAX_REQUESTS_PER_MINUTE_PER_DOMAIN` | `60` | Rate limit per domain |
+| `MAX_REQUESTS_PER_MINUTE_PER_DOMAIN` | `120` | Rate limit per domain |
 | `MAX_CONCURRENCY_PER_DOMAIN` | `5` | Max concurrent requests per domain |
 
 Theoretical max throughput = `PARALLEL_DOMAINS` x `MAX_REQUESTS_PER_MINUTE_PER_DOMAIN` requests/min

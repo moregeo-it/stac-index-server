@@ -45,6 +45,31 @@ router.get('/', (req, res) => {
         title: 'STAC Collections'
       },
       {
+        rel: 'child',
+        href: `${baseUrl}/index/catalogs`,
+        type: 'application/json',
+        title: 'STAC Catalogs and APIs registered in the STAC Index'
+      },
+      // Legacy STAC Index endpoints (non-STAC JSON, kept for backward compatibility)
+      {
+        rel: 'related',
+        href: `${baseUrl}/catalogs`,
+        type: 'application/json',
+        title: 'Registered catalogs and APIs (legacy STAC Index format)'
+      },
+      {
+        rel: 'related',
+        href: `${baseUrl}/ecosystem`,
+        type: 'application/json',
+        title: 'STAC ecosystem: software and tools (legacy STAC Index format)'
+      },
+      {
+        rel: 'related',
+        href: `${baseUrl}/tutorials`,
+        type: 'application/json',
+        title: 'STAC tutorials (legacy STAC Index format)'
+      },
+      {
         rel: 'health', // Health check endpoint
         href: `${baseUrl}/health`,
         type: 'application/json',

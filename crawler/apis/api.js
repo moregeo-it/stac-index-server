@@ -61,12 +61,14 @@ async function checkAndFlushApi(results, log) {
  * @returns {Promise<Object>} Crawl results with collections and statistics
  */
 async function crawlSingleApiDomain(apis, domain, config = {}) {
-    // Set unique storage directory for this crawler to avoid conflicts
+    // Own Crawlee configuration (and with it its own in-memory storage and request queue) per
+    // crawler. With the global configuration all crawlers of the process share ONE default
+    // request queue, which remembers every URL ever handled: in the next crawl cycle these URLs
+    // are dropped as duplicates (0/0 requests) and the source is still marked as completed.
     const safeDomain = domain.replace(/[^a-zA-Z0-9]/g, '_');
     const storageDir = `/tmp/crawlee-api-${safeDomain}-${Date.now()}-${Math.random().toString(36).slice(2)}`;
-    Configuration.getGlobalConfig().set('storageDir', storageDir);
-    Configuration.getGlobalConfig().set('persistStorage', false);
-    
+    const crawleeConfig = new Configuration({ storageDir, persistStorage: false });
+
     const timeoutSecs = config.timeout && config.timeout !== Infinity 
         ? Math.ceil(config.timeout / 1000) 
         : 60;
@@ -108,7 +110,20 @@ async function crawlSingleApiDomain(apis, domain, config = {}) {
         return 'API_ROOT';
     }
 
-    async function ensureDbQueueBuffer(crawler, log) {
+    // DB queue rows stay in crawllog_collection until they are processed (see
+    // db.claimCollectionQueueBatch); this cursor keeps one run from claiming a row twice
+    let lastClaimedQueueId = 0;
+    let queueRefill = null;
+
+    function ensureDbQueueBuffer(crawler, log) {
+        // Request handlers run concurrently: only one refill at a time
+        if (!queueRefill) {
+            queueRefill = refillFromDbQueue(crawler, log).finally(() => { queueRefill = null; });
+        }
+        return queueRefill;
+    }
+
+    async function refillFromDbQueue(crawler, log) {
         if (!crawler?.requestQueue?.getInfo) return;
 
         const info = await crawler.requestQueue.getInfo();
@@ -119,12 +134,14 @@ async function crawlSingleApiDomain(apis, domain, config = {}) {
         const toFetch = Math.min(DB_QUEUE_BATCH_SIZE, Math.max(DB_QUEUE_TARGET - pending, 0));
         if (toFetch <= 0) return;
 
-        const batch = await db.claimCollectionQueueBatch({ 
-            limit: toFetch, 
+        const batch = await db.claimCollectionQueueBatch({
+            limit: toFetch,
             isApi: true,
-            crawllogCatalogIds: domainApiIds.length > 0 ? domainApiIds : undefined
+            crawllogCatalogIds: domainApiIds.length > 0 ? domainApiIds : undefined,
+            afterId: lastClaimedQueueId
         });
         if (batch.length === 0) return;
+        lastClaimedQueueId = batch[batch.length - 1].id;
 
         const requests = batch.map((item, idx) => ({
             url: item.url,
@@ -220,8 +237,16 @@ async function crawlSingleApiDomain(apis, domain, config = {}) {
                 log.warning(`${indent}[FAILED] ${apiId} at ${request.url}`);
                 log.warning(`${indent}   Error: ${error.message}`);
             }
+
+            // Retries are exhausted: the URL is done for this run, so it must not stay in the DB
+            // queue (it is rediscovered from the source root in the next full re-crawl)
+            try {
+                await db.removeFromCollectionQueue(request.url);
+            } catch (err) {
+                log.warning(`${indent}Failed to remove failed URL from queue: ${err.message}`);
+            }
         }
-    });
+    }, crawleeConfig);
 
     // Seed the crawler with initial API requests
     const initialRequests = apis
@@ -246,16 +271,30 @@ async function crawlSingleApiDomain(apis, domain, config = {}) {
     globalStats.domainStarted(domain);
     
     console.log(`  [${domain}] Starting: ${initialRequests.length} APIs, max ${rateLimits.maxRequestsPerMinute} req/min, ${concurrency} concurrent`);
-    await crawler.run();
+    try {
+        await crawler.run();
+    } finally {
+        // Free the in-memory queue of this domain (it holds every handled request)
+        await crawler.requestQueue?.drop().catch(() => {});
+    }
     
     // Flush any remaining collections to database
     const finalFlush = await flushCollectionsToDb(results, crawleeLog, true);
     results.stats.collectionsSaved += finalFlush.saved;
     results.stats.collectionsFailed += finalFlush.failed;
 
+    // A source that had something to crawl but where not a single request was handled was not
+    // crawled at all (e.g. requests dropped by the queue) -> do not mark it as completed,
+    // otherwise its collections are deactivated at the end of the cycle
+    const handledRequests = results.stats.totalRequests + results.stats.failedRequests;
+    const nothingCrawled = initialRequests.length > 0 && handledRequests === 0;
+    if (nothingCrawled) {
+        console.warn(`  [${domain}] WARNING: no request was handled, sources are NOT marked as completed`);
+    }
+
     // crawler.run() only returns once this domain's queue is drained, so every source of this
     // domain is completely crawled -> record it in the crawl cycle (resume after container stop)
-    if (config.cycleId) {
+    if (config.cycleId && !nothingCrawled) {
         try {
             await db.markSourcesCompleted(config.cycleId, apis.map(item => item.crawllogCatalogId));
         } catch (err) {
@@ -444,6 +483,12 @@ async function handleApiRoot({ request, json, crawler, log, indent, results, max
         const alreadyCrawled = await db.isCollectionUrlCrawled(request.url);
         if (alreadyCrawled) {
             log.info(`${indent}Skipping already-crawled collection: ${stacObj.id} (resume mode)`);
+            // Done for this cycle: the URL must not stay in the DB queue
+            try {
+                await db.removeFromCollectionQueue(request.url);
+            } catch (err) {
+                log.warning(`${indent}Failed to remove collection URL from queue: ${err.message}`);
+            }
             try {
                 await db.markCatalogCrawled(crawllogCatalogId);
             } catch (err) {
@@ -612,6 +657,12 @@ async function handleApiCollection({ request, json, crawler, log, indent, result
     const alreadyCrawled = await db.isCollectionUrlCrawled(request.url);
     if (alreadyCrawled) {
         log.info(`${indent}Skipping already-crawled collection at ${request.url} (resume mode)`);
+        // Done for this cycle: the URL must not stay in the DB queue
+        try {
+            await db.removeFromCollectionQueue(request.url);
+        } catch (err) {
+            log.warning(`${indent}Failed to remove collection URL from queue: ${err.message}`);
+        }
         try {
             await db.markCatalogCrawled(crawllogCatalogId);
         } catch (err) {
