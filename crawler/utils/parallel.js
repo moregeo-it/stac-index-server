@@ -38,6 +38,54 @@ export function groupByDomain(items) {
 }
 
 /**
+ * Round-robin merge of two lists.
+ * A long backlog on one side cannot occupy every concurrency slot before the other side starts.
+ * @param {Array} first
+ * @param {Array} second
+ * @returns {Array}
+ */
+export function interleaveLists(first, second) {
+    const merged = [];
+    const length = Math.max(first.length, second.length);
+    for (let i = 0; i < length; i++) {
+        if (i < first.length) merged.push(first[i]);
+        if (i < second.length) merged.push(second[i]);
+    }
+    return merged;
+}
+
+/**
+ * One crawl plan for static catalogs and APIs.
+ * Each entry is a single host. Hosts that have both a catalog and an API appear once,
+ * so that host stays inside one rate limit. API-only hosts are interleaved with catalog
+ * hosts, so a catalog that takes days leaves the other slots free for APIs.
+ * @param {Array<{url: string}>} catalogs
+ * @param {Array<{url: string}>} apis
+ * @returns {Array<{domain: string, catalogs: Array, apis: Array}>}
+ */
+export function planMixedDomains(catalogs, apis) {
+    const catalogMap = groupByDomain(catalogs);
+    const apiMap = groupByDomain(apis);
+    const catalogSide = [];
+    const apiOnly = [];
+
+    for (const [domain, items] of catalogMap) {
+        catalogSide.push({
+            domain,
+            catalogs: items,
+            apis: apiMap.get(domain) || []
+        });
+    }
+    for (const [domain, items] of apiMap) {
+        if (!catalogMap.has(domain)) {
+            apiOnly.push({ domain, catalogs: [], apis: items });
+        }
+    }
+
+    return interleaveLists(catalogSide, apiOnly);
+}
+
+/**
  * Creates batches of domains for parallel processing
  * @param {Map<string, Array>} domainMap - Map of domain -> items
  * @param {number} batchSize - Number of domains to process in parallel

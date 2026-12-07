@@ -6,6 +6,8 @@ import { jest } from '@jest/globals';
 import {
     getDomain,
     groupByDomain,
+    interleaveLists,
+    planMixedDomains,
     createDomainBatches,
     aggregateStats,
     executeWithConcurrency,
@@ -322,6 +324,79 @@ describe('aggregateStats', () => {
         expect(aggregated.successfulRequests).toBe(10);
         expect(aggregated.collectionsFound).toBe(3);
         expect(aggregated.failedRequests).toBe(0);
+    });
+});
+
+describe('planMixedDomains', () => {
+    test('interleaves API domains with catalog domains', () => {
+        const plan = planMixedDomains(
+            [
+                { url: 'https://slow.example/catalog.json' },
+                { url: 'https://other.example/catalog.json' }
+            ],
+            [
+                { url: 'https://api.example/stac' },
+                { url: 'https://second-api.example/stac' }
+            ]
+        );
+
+        expect(plan.map(entry => entry.domain)).toEqual([
+            'slow.example',
+            'api.example',
+            'other.example',
+            'second-api.example'
+        ]);
+    });
+
+    test('keeps a host that serves both in one slot', () => {
+        const plan = planMixedDomains(
+            [{ url: 'https://shared.example/catalog.json' }],
+            [{ url: 'https://shared.example/api' }, { url: 'https://api.example/stac' }]
+        );
+
+        expect(plan).toHaveLength(2);
+        expect(plan[0]).toMatchObject({
+            domain: 'shared.example',
+            catalogs: [{ url: 'https://shared.example/catalog.json' }],
+            apis: [{ url: 'https://shared.example/api' }]
+        });
+        expect(plan[1].domain).toBe('api.example');
+        expect(plan[1].catalogs).toEqual([]);
+    });
+
+    test('starts an API while a catalog domain is still running', async () => {
+        const plan = planMixedDomains(
+            [
+                { url: 'https://slow.example/catalog.json' },
+                { url: 'https://other.example/catalog.json' }
+            ],
+            [{ url: 'https://api.example/stac' }]
+        );
+        const started = [];
+        let apiStartedWhileSlowRunning = false;
+        let slowRunning = false;
+
+        const tasks = plan.map(entry => async () => {
+            started.push(entry.domain);
+            if (entry.domain === 'slow.example') {
+                slowRunning = true;
+                await new Promise(resolve => setTimeout(resolve, 40));
+                slowRunning = false;
+            } else if (entry.domain === 'api.example') {
+                apiStartedWhileSlowRunning = slowRunning;
+            }
+            return entry.domain;
+        });
+
+        await executeWithConcurrency(tasks, 2);
+
+        expect(started.slice(0, 2)).toEqual(['slow.example', 'api.example']);
+        expect(apiStartedWhileSlowRunning).toBe(true);
+        expect(started).toContain('other.example');
+    });
+
+    test('interleaveLists keeps the leftover tail', () => {
+        expect(interleaveLists(['a', 'b', 'c'], ['x'])).toEqual(['a', 'x', 'b', 'c']);
     });
 });
 

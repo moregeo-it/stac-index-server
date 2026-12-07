@@ -39,7 +39,7 @@ async function crawlSingleDomain(catalogs, domain, config = {}) {
         : 60;
     
     // Calculate rate limits for this domain
-    const rateLimits = calculateRateLimits(config.maxRequestsPerMinutePerDomain || 120);
+    const rateLimits = calculateRateLimits(config.maxRequestsPerMinutePerDomain || 240);
     
     // Store results
     const results = {
@@ -297,7 +297,7 @@ async function crawlCatalogs(initialCatalogs, config = {}) {
     
     // Number of domains to crawl in parallel (default: 5)
     const parallelDomains = config.parallelDomains || 5;
-    const maxRequestsPerMinutePerDomain = config.maxRequestsPerMinutePerDomain || 120;
+    const maxRequestsPerMinutePerDomain = config.maxRequestsPerMinutePerDomain || 240;
     
     console.log(`\n=== Parallel Catalog Crawling Configuration ===`);
     console.log(`Parallel domains: ${parallelDomains}`);
@@ -370,4 +370,4 @@ async function crawlCatalogs(initialCatalogs, config = {}) {
     };
 }
 
-export { crawlCatalogs };
+export { crawlCatalogs, crawlSingleDomain };

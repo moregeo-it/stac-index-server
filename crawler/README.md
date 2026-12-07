@@ -105,7 +105,7 @@ The crawler can be configured using environment variables, CLI arguments, or a c
 | Option | CLI Flag | Environment Variable | Default | Description |
 |--------|----------|---------------------|---------|-------------|
 | Parallel Domains | `-p, --parallel-domains` | `PARALLEL_DOMAINS` | `2` | Number of domains to crawl in parallel |
-| RPM per Domain | `--rpm-per-domain` | `MAX_REQUESTS_PER_MINUTE_PER_DOMAIN` | `120` | Max requests per minute per domain |
+| RPM per Domain | `--rpm-per-domain` | `MAX_REQUESTS_PER_MINUTE_PER_DOMAIN` | `240` | Max requests per minute per domain |
 | Concurrency per Domain | `--concurrency-per-domain` | `MAX_CONCURRENCY_PER_DOMAIN` | `5` | Max concurrent requests per domain |
 
 #### Legacy Rate Limiting (still supported)
@@ -211,7 +211,7 @@ node index.js --full-recrawl -c 0 -a 0
 node index.js -f -m apis -a 10
 
 # Configure parallel crawling for high-performance servers
-node index.js -p 5 --rpm-per-domain 120 --concurrency-per-domain 10
+node index.js -p 5 --rpm-per-domain 240 --concurrency-per-domain 10
 
 # Full unlimited crawl with fresh start
 node index.js -f -m both -c 0 -a 0 -d 0
@@ -825,7 +825,7 @@ The defaults are optimized for 2GB RAM servers. Control parallel processing via 
 | Setting | Default | Description |
 |---------|---------|-------------|
 | `PARALLEL_DOMAINS` | `2` | Number of domains to process simultaneously |
-| `MAX_REQUESTS_PER_MINUTE_PER_DOMAIN` | `120` | Rate limit per domain |
+| `MAX_REQUESTS_PER_MINUTE_PER_DOMAIN` | `240` | Rate limit per domain |
 | `MAX_CONCURRENCY_PER_DOMAIN` | `5` | Max concurrent requests per domain |
 
 Theoretical max throughput = `PARALLEL_DOMAINS` x `MAX_REQUESTS_PER_MINUTE_PER_DOMAIN` requests/min
@@ -834,9 +834,9 @@ Example for higher-resource servers:
 ```bash
 # High-performance settings (4+ GB RAM)
 PARALLEL_DOMAINS=5
-MAX_REQUESTS_PER_MINUTE_PER_DOMAIN=120
+MAX_REQUESTS_PER_MINUTE_PER_DOMAIN=240
 MAX_CONCURRENCY_PER_DOMAIN=10
-# Theoretical throughput: 600 req/min
+# Theoretical throughput: 1200 req/min
 ```
 
 ### Database Connection Pool

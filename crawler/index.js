@@ -5,9 +5,10 @@
 
 import axios from 'axios';
 import { processCatalogs } from './utils/normalization.js';
-import { crawlCatalogs } from './catalogs/catalog.js';
-import { crawlApis } from './apis/api.js';
+import { crawlCatalogs, crawlSingleDomain } from './catalogs/catalog.js';
+import { crawlApis, crawlSingleApiDomain } from './apis/api.js';
 import { getConfig, isStaticCatalogUrl } from './utils/config.js';
+import { planMixedDomains, executeWithConcurrency, aggregateStats } from './utils/parallel.js';
 import { formatDuration } from './utils/time.js';
 import db from './utils/db.js';
 import globalStats from './utils/globalStats.js';
@@ -52,6 +53,82 @@ export function requestShutdown() {
  */
 export function resetShutdownFlag() {
     shutdownRequested = false;
+}
+
+/**
+ * Crawl static catalogs and APIs through one shared domain pool.
+ * PARALLEL_DOMAINS stays the cap for the whole process. A catalog domain that runs for days
+ * keeps a single slot; the free slots continue with APIs and the remaining catalogs.
+ * A host that serves both is crawled as one slot (catalog, then API) so its rate limit holds.
+ * @param {Array<Object>} catalogs
+ * @param {Array<Object>} apis
+ * @param {Object} config
+ */
+async function crawlCatalogsAndApis(catalogs, apis, config) {
+    const parallelDomains = config.parallelDomains || 5;
+    const plan = planMixedDomains(catalogs, apis);
+    const catalogDomains = plan.filter(entry => entry.catalogs.length > 0).length;
+    const apiDomains = plan.filter(entry => entry.apis.length > 0).length;
+    const sharedHosts = plan.filter(entry => entry.catalogs.length > 0 && entry.apis.length > 0).length;
+
+    console.log('\n=== Catalogs and APIs share one domain pool ===');
+    console.log(`Parallel domains: ${parallelDomains}`);
+    console.log(`Catalog domains: ${catalogDomains}, API domains: ${apiDomains}, hosts with both: ${sharedHosts}`);
+    console.log('A domain that is still crawling keeps one slot. Free slots take the next catalog or API.');
+    console.log('================================================\n');
+
+    const tasks = plan.map(entry => async () => {
+        if (isShutdownRequested()) {
+            console.log(`  [${entry.domain}] Skipped (shutdown requested)`);
+            return { catalog: null, api: null };
+        }
+
+        const outcome = { catalog: null, api: null };
+        if (entry.catalogs.length > 0) {
+            try {
+                outcome.catalog = await crawlSingleDomain(entry.catalogs, entry.domain, config);
+            } catch (error) {
+                console.error(`  [${entry.domain}] Catalog crawl failed: ${error.message}`);
+            }
+        }
+        if (entry.apis.length > 0 && !isShutdownRequested()) {
+            try {
+                outcome.api = await crawlSingleApiDomain(entry.apis, entry.domain, config);
+            } catch (error) {
+                console.error(`  [${entry.domain}] API crawl failed: ${error.message}`);
+            }
+        }
+        return outcome;
+    });
+
+    const started = Date.now();
+    const results = await executeWithConcurrency(
+        tasks,
+        parallelDomains,
+        (completed, total) => {
+            if (isShutdownRequested()) {
+                console.log('\n>>> Shutdown requested. Stopping after current domains complete... <<<\n');
+            } else {
+                console.log(`\n>>> Domain progress: ${completed}/${total} domains completed <<<\n`);
+            }
+        }
+    );
+    const runtimeMs = Date.now() - started;
+    const catalogStats = aggregateStats(results.map(result => result?.catalog).filter(Boolean));
+    const apiStats = aggregateStats(results.map(result => result?.api).filter(Boolean));
+    const totalRequests = (catalogStats.totalRequests || 0) + (apiStats.totalRequests || 0);
+    const minutes = runtimeMs / 60000;
+
+    console.log('\n=== Combined Crawl Statistics ===');
+    console.log(`   Domains Processed: ${plan.length}`);
+    console.log(`   Total Runtime: ${Math.round(runtimeMs / 1000)}s`);
+    console.log(`   Total Requests: ${totalRequests}`);
+    console.log(`   Requests/Min (actual): ${minutes > 0 ? Math.round(totalRequests / minutes) : 0}`);
+    console.log(`   Catalog collections found: ${catalogStats.collectionsFound}`);
+    console.log(`   API collections found: ${apiStats.collectionsFound}`);
+    console.log(`   Collections Saved to DB: ${(catalogStats.collectionsSaved || 0) + (apiStats.collectionsSaved || 0)}`);
+    console.log(`   Collections Failed: ${(catalogStats.collectionsFailed || 0) + (apiStats.collectionsFailed || 0)}`);
+    console.log('===================================\n');
 }
 
 /**
@@ -257,7 +334,9 @@ export const crawler = async (overrides = {}, { keepDbOpen = false, handleSignal
             return updatedAt <= createdAt;
         };
 
-        // Crawl catalogs if mode is 'catalogs' or 'both'
+        // Catalogs and APIs share PARALLEL_DOMAINS slots when both are enabled.
+        // A catalog domain that is still running does not block API domains.
+        let catalogsToProcess = [];
         if (config.mode === 'catalogs' || config.mode === 'both') {
             console.log('\nCrawling collections and nested catalogs with Crawlee...\n');
 
@@ -268,35 +347,28 @@ export const crawler = async (overrides = {}, { keepDbOpen = false, handleSignal
                     ? `Skipping ${skippedCatalogs} catalogs already completed in cycle #${cycle.id}`
                     : `Skipping ${skippedCatalogs} catalogs already fully crawled (no pending queue)`);
             }
-            
+
             // Note: MAX_CATALOGS limit is for debugging purposes only
             // Set maxCatalogs to 0 or use --max-catalogs 0 for unlimited catalog crawling
-            const catalogsToProcess = config.maxCatalogs === 0 
-                ? allCatalogsToProcess 
+            catalogsToProcess = config.maxCatalogs === 0
+                ? allCatalogsToProcess
                 : allCatalogsToProcess.slice(0, config.maxCatalogs);
             if (catalogsToProcess.length < allCatalogsToProcess.length) truncated = true;
-            
+
             console.log(`Processing ${catalogsToProcess.length} catalogs (max: ${config.maxCatalogs === 0 ? 'unlimited' : config.maxCatalogs})\n`);
-            
-            try {
-                const results = await crawlCatalogs(catalogsToProcess, config);
-                console.log(`\nTotal collections found across all catalogs: ${results.stats.collectionsFound}`);
-            } catch (error) {
-                console.error(`Failed to crawl catalogs: ${error.message}`);
-            }
         } else {
             console.log('\nSkipping catalog crawling (mode: apis)\n');
         }
 
-        // Crawl APIs if mode is 'apis' or 'both'
+        let apisToProcess = [];
         if (config.mode === 'apis' || config.mode === 'both') {
             console.log('\nCrawling APIs...');
             // Pass full API objects (including slug and crawllogCatalogId) instead of just URLs
             const apiObjects = realApis
                 .filter(shouldCrawlSeed)
-                .map(api => ({ 
-                url: api.url, 
-                slug: api.slug, 
+                .map(api => ({
+                url: api.url,
+                slug: api.slug,
                 title: api.title,
                 crawllogCatalogId: api.crawllogCatalogId,  // Link to crawllog_catalog for collections
                 hasPendingQueue: api.hasPendingQueue
@@ -307,24 +379,29 @@ export const crawler = async (overrides = {}, { keepDbOpen = false, handleSignal
                     ? `Skipping ${skippedApis} APIs already completed in cycle #${cycle.id}`
                     : `Skipping ${skippedApis} APIs already fully crawled (no pending queue)`);
             }
-                
-            if (apiObjects.length > 0) {
-                // Note: MAX_APIS limit is for debugging purposes only
-                // Set maxApis to 0 or use --max-apis 0 for unlimited API crawling
-                const apisToProcess = config.maxApis === 0 ? apiObjects : apiObjects.slice(0, config.maxApis);
-                if (apisToProcess.length < apiObjects.length) truncated = true;
-                console.log(`Found ${apiObjects.length} APIs. Processing ${apisToProcess.length} (max: ${config.maxApis === 0 ? 'unlimited' : config.maxApis})...`);
-                
-                try {
-                    await crawlApis(apisToProcess, true, config);
-                } catch (error) {
-                    console.error(`Failed to crawl APIs: ${error.message}`);
-                }
-            } else {
-                console.log('No APIs found to crawl.');
-            }
+
+            // Note: MAX_APIS limit is for debugging purposes only
+            // Set maxApis to 0 or use --max-apis 0 for unlimited API crawling
+            apisToProcess = config.maxApis === 0 ? apiObjects : apiObjects.slice(0, config.maxApis);
+            if (apisToProcess.length < apiObjects.length) truncated = true;
+            console.log(`Found ${apiObjects.length} APIs. Processing ${apisToProcess.length} (max: ${config.maxApis === 0 ? 'unlimited' : config.maxApis})...`);
         } else {
             console.log('\nSkipping API crawling (mode: catalogs)\n');
+        }
+
+        try {
+            if (catalogsToProcess.length > 0 && apisToProcess.length > 0) {
+                await crawlCatalogsAndApis(catalogsToProcess, apisToProcess, config);
+            } else if (catalogsToProcess.length > 0) {
+                const results = await crawlCatalogs(catalogsToProcess, config);
+                console.log(`\nTotal collections found across all catalogs: ${results.stats.collectionsFound}`);
+            } else if (apisToProcess.length > 0) {
+                await crawlApis(apisToProcess, true, config);
+            } else if (config.mode === 'apis' || config.mode === 'both') {
+                console.log('No APIs found to crawl.');
+            }
+        } catch (error) {
+            console.error(`Failed to crawl sources: ${error.message}`);
         }
 
     } catch (error) {

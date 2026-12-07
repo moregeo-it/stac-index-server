@@ -74,7 +74,7 @@ async function crawlSingleApiDomain(apis, domain, config = {}) {
         : 60;
 
     // Calculate rate limits for this domain
-    const rateLimits = calculateRateLimits(config.maxRequestsPerMinutePerDomain || 120);
+    const rateLimits = calculateRateLimits(config.maxRequestsPerMinutePerDomain || 240);
 
     // Store results
     const results = {
@@ -353,7 +353,7 @@ async function crawlApis(apis, isApi, config = {}) {
     
     // Number of domains to crawl in parallel (default: 5)
     const parallelDomains = config.parallelDomains || 5;
-    const maxRequestsPerMinutePerDomain = config.maxRequestsPerMinutePerDomain || 120;
+    const maxRequestsPerMinutePerDomain = config.maxRequestsPerMinutePerDomain || 240;
     
     console.log(`\n=== Parallel API Crawling Configuration ===`);
     console.log(`Parallel domains: ${parallelDomains}`);
@@ -709,6 +709,7 @@ async function handleApiCollection({ request, json, crawler, log, indent, result
 
 export {
     crawlApis,
+    crawlSingleApiDomain,
     checkAndFlushApi,
     BATCH_SIZE,
     API_CLEAR_BATCH_SIZE

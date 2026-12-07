@@ -70,7 +70,7 @@ STAC Crawler Configuration Options:
   Parallel Crawling Options (NEW):
   -p, --parallel-domains <num>   Number of domains to crawl in parallel (default: 5)
                                  Each domain gets its own crawler instance
-  --rpm-per-domain <number>      Max requests per minute PER DOMAIN (default: 120)
+  --rpm-per-domain <number>      Max requests per minute PER DOMAIN (default: 240)
                                  Total throughput = parallel-domains × rpm-per-domain
   --concurrency-per-domain <n>   Max concurrent requests per domain (default: 10)
   
@@ -113,13 +113,13 @@ Examples:
   node index.js -m apis -a 10 -t 60000
   
   # Parallel crawling (recommended for performance)
-  node index.js -p 5 --rpm-per-domain 120      # 5 domains × 120 req/min = 600 req/min max
+  node index.js -p 5 --rpm-per-domain 240      # 5 domains × 240 req/min = 1200 req/min max
   node index.js -p 10 --rpm-per-domain 60      # 10 domains × 60 req/min = 600 req/min max
   
   # Unlimited mode (no debugging limits)
   node index.js -m both -c 0 -a 0
   
   # With environment variables
-  PARALLEL_DOMAINS=5 MAX_REQUESTS_PER_MINUTE_PER_DOMAIN=120 node index.js
+  PARALLEL_DOMAINS=5 MAX_REQUESTS_PER_MINUTE_PER_DOMAIN=240 node index.js
     `);
 }

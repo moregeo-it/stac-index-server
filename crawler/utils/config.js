@@ -46,7 +46,7 @@ function getConfig() {
         
         // Parallel crawling options (reduced for 2GB RAM servers)
         parallelDomains: 2,              // Number of domains to crawl in parallel (reduced from 5)
-        maxRequestsPerMinutePerDomain: 120, // Max requests per minute PER domain
+        maxRequestsPerMinutePerDomain: 240, // Max requests per minute PER domain (5 in-flight requests at ~1.3s)
         maxConcurrencyPerDomain: 5,      // Max concurrent requests per domain (reduced from 20)
         
         // Legacy rate limiting options (still supported but parallel options are preferred)
