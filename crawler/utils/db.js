@@ -609,6 +609,28 @@ function sleep(ms) {
 }
 
 /**
+ * Unique, non-empty values in one fixed order (deadlock prevention)
+ *
+ * The keyword/extension/provider upserts (INSERT ... ON CONFLICT DO UPDATE) lock the shared row
+ * until the collection transaction commits. Two transactions that lock shared rows in a different
+ * order (e.g. ["NASA", "OCEAN"] and ["OCEAN", "NASA"]) wait for each other and Postgres aborts
+ * one of them (deadlock). Inserting in sorted order makes every transaction lock in the same order.
+ * @param {Array} values
+ * @param {Function} [keyOf] - Value to sort/deduplicate by (default: the value itself)
+ * @returns {Array} Values sorted by key; for duplicate keys the first occurrence is kept
+ */
+function inLockOrder(values, keyOf = value => value) {
+  if (!Array.isArray(values)) return [];
+  const byKey = new Map();
+  for (const value of values) {
+    const key = keyOf(value);
+    if (!key || byKey.has(key)) continue;
+    byKey.set(key, value);
+  }
+  return [...byKey.keys()].sort().map(key => byKey.get(key));
+}
+
+/**
  * Insert or update a collection in the database with deadlock retry logic
  * @param {Object} collection - STAC collection object
  * @param {number} maxRetries - Maximum number of retry attempts for deadlocks (default: 3)
@@ -886,8 +908,7 @@ async function insertKeywords(client, parentId, keywords, type) {
     [parentId]
   );
 
-  for (const keyword of keywords) {
-    if (!keyword) continue;
+  for (const keyword of inLockOrder(keywords)) {
     
     // Insert keyword if not exists
     const keywordResult = await client.query(
@@ -921,8 +942,7 @@ async function insertStacExtensions(client, parentId, extensions, type) {
     [parentId]
   );
 
-   for (const extension of extensions) {
-    if (!extension) continue;
+  for (const extension of inLockOrder(extensions)) {
 
     // Insert extension if not exists
     const extResult = await client.query(
@@ -994,8 +1014,7 @@ async function insertSummary(client, collectionId, name, value) {
 async function insertProviders(client, collectionId, providers) {
   await client.query('DELETE FROM collection_providers WHERE collection_id = $1', [collectionId]);
 
-  for (const provider of providers) {
-    if (!provider.name) continue;
+  for (const provider of inLockOrder(providers, provider => provider?.name)) {
 
     // Insert provider if not exists
     const providerResult = await client.query(
