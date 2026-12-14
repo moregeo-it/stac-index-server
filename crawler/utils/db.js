@@ -533,6 +533,23 @@ async function removeFromCollectionQueue(sourceUrl) {
 }
 
 /**
+ * Remove several rows from the crawllog_collection queue by id
+ * Used for queue rows whose URL was already handled in the running domain crawl
+ * @param {Array<number>} ids - crawllog_collection ids
+ * @returns {Promise<number>} Number of rows deleted
+ */
+async function removeQueueEntriesByIds(ids) {
+  if (!Array.isArray(ids) || ids.length === 0) return 0;
+
+  const result = await pool.query(
+    'DELETE FROM crawllog_collection WHERE id = ANY($1::int[])',
+    [ids]
+  );
+
+  return result.rowCount;
+}
+
+/**
  * Update the updated_at timestamp for a crawllog_catalog entry
  * Called when a catalog has been fully processed
  * @param {number} crawllogCatalogId - The crawllog_catalog id
@@ -1105,6 +1122,7 @@ export default {
   getPendingCollectionSeeds,
   claimCollectionQueueBatch,
   removeFromCollectionQueue,
+  removeQueueEntriesByIds,
   markCatalogCrawled,
   clearCrawllogCollection,
   clearAllCrawllogs,

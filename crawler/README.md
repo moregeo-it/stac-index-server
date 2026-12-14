@@ -107,6 +107,7 @@ The crawler can be configured using environment variables, CLI arguments, or a c
 | Parallel Domains | `-p, --parallel-domains` | `PARALLEL_DOMAINS` | `2` | Number of domains to crawl in parallel |
 | RPM per Domain | `--rpm-per-domain` | `MAX_REQUESTS_PER_MINUTE_PER_DOMAIN` | `240` | Max requests per minute per domain |
 | Concurrency per Domain | `--concurrency-per-domain` | `MAX_CONCURRENCY_PER_DOMAIN` | `5` | Max concurrent requests per domain |
+| Requests per Round | – | `CRAWL_ROUND_MAX_REQUESTS` | `20000` | Handled requests after which a catalog domain crawler starts over with an empty in-memory queue; the rest continues from the DB queue (bounds RAM on large sources) |
 
 #### Legacy Rate Limiting (still supported)
 
@@ -130,6 +131,7 @@ The crawler can be configured using environment variables, CLI arguments, or a c
 | `CRAWL_ALLOWED_START_HOUR` | `22` | Start hour (0-23) when time window is enforced |
 | `CRAWL_ALLOWED_END_HOUR` | `7` | End hour (0-23) when time window is enforced |
 | `CRAWL_GRACE_PERIOD_MINUTES` | `30` | Grace period in minutes after end hour |
+| `CRAWL_STATUS_INTERVAL_MINUTES` | `10` | Minutes between two `[STATUS]` log lines (heap/RSS, requests per minute, active domains); `0` turns them off |
 
 #### Database Configuration
 

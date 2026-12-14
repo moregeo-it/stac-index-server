@@ -86,6 +86,10 @@ function getConfig() {
         // Length of a full re-crawl cycle in days (shared with the scheduler). A cycle that takes
         // longer is still finished, but reported as an error at the end.
         cycleIntervalDays: parseInt(process.env.CRAWL_DAYS_INTERVAL, 10) || 7,
+
+        // Handled requests after which a catalog domain crawler is replaced by a fresh one.
+        // Bounds the memory Crawlee keeps for handled requests on large sources.
+        roundMaxRequests: parseInt(process.env.CRAWL_ROUND_MAX_REQUESTS, 10) || 20000,
         
         // Legacy rate limiting options
         maxConcurrency: cliArgs.maxConcurrency !== undefined ? cliArgs.maxConcurrency :

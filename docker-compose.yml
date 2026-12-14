@@ -10,11 +10,22 @@ networks:
 volumes:
   stac_data:
 
+# Log rotation for all services: without it Docker keeps every log line forever (the crawler
+# writes ~200k lines per day). 10 files of 50 MB = at most 500 MB per container, which is about
+# three weeks of crawler logs, so a whole crawl cycle stays readable with `docker logs`.
+# Only applies to containers created after the change (docker compose up -d recreates them).
+x-logging: &default-logging
+  driver: json-file
+  options:
+    max-size: "50m"
+    max-file: "10"
+
 services:
   db:
     extends:
       file: db/docker-compose.yml
       service: database
+    logging: *default-logging
     # Use root .env only — no need to duplicate credentials in db/.env
     env_file:
       - .env
@@ -30,6 +41,7 @@ services:
     extends:
       file: crawler/docker-compose.yml
       service: crawler
+    logging: *default-logging
     networks: [stac-network]
     # DB connection comes from root .env; crawler/.env is only crawl settings
     environment:
@@ -47,6 +59,7 @@ services:
     extends:
       file: api/docker-compose.yml
       service: api
+    logging: *default-logging
     restart: unless-stopped
     networks: [stac-network]
     # DB connection comes from root .env; api/.env is only API settings.

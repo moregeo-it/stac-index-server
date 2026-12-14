@@ -4,6 +4,7 @@
  * @module catalogs/catalog
  */
 
+import { createHash } from 'node:crypto';
 import { HttpCrawler, log as crawleeLog, Configuration } from 'crawlee';
 import { handleCatalog, handleCollections, flushCollectionsToDb } from '../utils/handlers.js';
 import { 
@@ -18,7 +19,39 @@ import { isShutdownRequested } from '../index.js';
 import db from '../utils/db.js';
 
 /**
- * Creates and runs a single Crawlee HttpCrawler for a specific domain
+ * Default number of handled requests after which a domain crawler is replaced by a fresh one
+ * @type {number}
+ */
+const DEFAULT_ROUND_MAX_REQUESTS = 20000;
+
+/**
+ * Compact key for the set of URLs handled by a domain crawl (12 base64 chars = 72 bit hash).
+ * Takes ~40 bytes per URL instead of the ~1-2 KB Crawlee keeps per handled request.
+ * @param {string} url
+ * @returns {string}
+ */
+function handledUrlKey(url) {
+    return createHash('sha1').update(url).digest('base64').slice(0, 12);
+}
+
+/**
+ * Heap and RSS of the process in MB, for the memory status lines in the log
+ * @returns {string}
+ */
+function memoryStatus() {
+    const { heapUsed, rss } = process.memoryUsage();
+    return `heap ${Math.round(heapUsed / 1048576)} MB, rss ${Math.round(rss / 1048576)} MB`;
+}
+
+/**
+ * Crawls all catalogs of one domain
+ *
+ * Large sources (e.g. aggregator catalogs with hundreds of thousands of child catalogs) are
+ * crawled in rounds: a Crawlee request queue keeps every request it has ever handled in memory,
+ * so one crawler per domain grows until the process runs out of heap. After
+ * config.roundMaxRequests handled requests the crawler is dropped and a fresh one continues
+ * from the DB queue (crawllog_collection), which holds every URL that is not processed yet.
+ * URLs handled in earlier rounds are remembered as compact hashes so they are not crawled twice.
  * @async
  * @param {Array<Object>} catalogs - Array of catalog objects for this domain
  * @param {string} domain - The domain being crawled
@@ -26,14 +59,8 @@ import db from '../utils/db.js';
  * @returns {Promise<Object>} Crawl results with collections and statistics
  */
 async function crawlSingleDomain(catalogs, domain, config = {}) {
-    // Own Crawlee configuration (and with it its own in-memory storage and request queue) per
-    // crawler. With the global configuration all crawlers of the process share ONE default
-    // request queue, which remembers every URL ever handled: in the next crawl cycle these URLs
-    // are dropped as duplicates (0/0 requests) and the source is still marked as completed.
     const safeDomain = domain.replace(/[^a-zA-Z0-9]/g, '_');
-    const storageDir = `/tmp/crawlee-catalog-${safeDomain}-${Date.now()}-${Math.random().toString(36).slice(2)}`;
-    const crawleeConfig = new Configuration({ storageDir, persistStorage: false });
-    
+
     const timeoutSecs = config.timeout && config.timeout !== Infinity 
         ? Math.ceil(config.timeout / 1000) 
         : 60;
@@ -59,6 +86,7 @@ async function crawlSingleDomain(catalogs, domain, config = {}) {
     };
 
     const concurrency = config.maxConcurrencyPerDomain || 20;
+    const roundMaxRequests = config.roundMaxRequests > 0 ? config.roundMaxRequests : DEFAULT_ROUND_MAX_REQUESTS;
 
     const DB_QUEUE_TARGET = 1000;
     const DB_QUEUE_LOW_WATERMARK = 100;
@@ -72,8 +100,18 @@ async function crawlSingleDomain(catalogs, domain, config = {}) {
         return 'CATALOG';
     }
 
+    // URLs handled (successfully or with retries exhausted) by this domain crawl, over all rounds
+    const handledUrls = new Set();
+    let roundHandled = 0;
+
+    function markHandled(url) {
+        handledUrls.add(handledUrlKey(url));
+        roundHandled++;
+    }
+
     // DB queue rows stay in crawllog_collection until they are processed (see
-    // db.claimCollectionQueueBatch); this cursor keeps one run from claiming a row twice
+    // db.claimCollectionQueueBatch); this cursor keeps one round from claiming a row twice.
+    // It starts at 0 in every round, so rows a stopped round did not get to are claimed again.
     let lastClaimedQueueId = 0;
     let queueRefill = null;
 
@@ -86,9 +124,12 @@ async function crawlSingleDomain(catalogs, domain, config = {}) {
     }
 
     async function refillFromDbQueue(crawler, log) {
-        if (!crawler?.requestQueue?.getInfo) return;
+        // getRequestQueue() creates the queue if needed: crawler.requestQueue only exists after
+        // the first addRequests(), so without seeds (later rounds) nothing would be pulled
+        const requestQueue = await crawler?.getRequestQueue?.();
+        if (!requestQueue?.getInfo) return;
 
-        const info = await crawler.requestQueue.getInfo();
+        const info = await requestQueue.getInfo();
         const pending = info?.pendingRequestCount ?? 0;
 
         if (pending > DB_QUEUE_LOW_WATERMARK) return;
@@ -96,117 +137,172 @@ async function crawlSingleDomain(catalogs, domain, config = {}) {
         const toFetch = Math.min(DB_QUEUE_BATCH_SIZE, Math.max(DB_QUEUE_TARGET - pending, 0));
         if (toFetch <= 0) return;
 
-        const batch = await db.claimCollectionQueueBatch({ 
-            limit: toFetch, 
-            isApi: false,
-            crawllogCatalogIds: domainCatalogIds.length > 0 ? domainCatalogIds : undefined,
-            afterId: lastClaimedQueueId
-        });
-        if (batch.length === 0) return;
-        lastClaimedQueueId = batch[batch.length - 1].id;
+        // Batches made up only of already handled URLs add nothing: keep claiming until
+        // something was added or the DB queue of this domain is exhausted, otherwise the
+        // crawler would stop with work left in the DB queue
+        let added = 0;
+        let skipped = 0;
+        while (added === 0) {
+            const batch = await db.claimCollectionQueueBatch({
+                limit: toFetch,
+                isApi: false,
+                crawllogCatalogIds: domainCatalogIds.length > 0 ? domainCatalogIds : undefined,
+                afterId: lastClaimedQueueId
+            });
+            if (batch.length === 0) break;
+            lastClaimedQueueId = batch[batch.length - 1].id;
 
-        const requests = batch.map((item, idx) => ({
-            url: item.url,
-            label: getCatalogQueueLabel(item.url),
-            userData: {
-                depth: 0,
-                catalogId: `queued-collection-${idx}`,
-                catalogSlug: item.slug || null,
-                crawllogCatalogId: item.crawllogCatalogId || null
-            }
-        }));
-
-        await crawler.addRequests(requests);
-        log.info(`[QUEUE] Pulled ${requests.length} collection URLs from DB queue (pending: ${pending})`);
-    }
-    
-    const crawler = new HttpCrawler({
-        requestHandlerTimeoutSecs: timeoutSecs,
-        
-        // Rate limiting
-        maxRequestsPerMinute: rateLimits.maxRequestsPerMinute,
-        maxRequestRetries: config.maxRequestRetries || 3,
-        
-        // High concurrency for throughput
-        maxConcurrency: concurrency,
-        
-        // Reduce periodic statistics logging (we have our own end statistics)
-        statisticsOptions: {
-            logIntervalSecs: 60,
-        },
-        
-        // Accept additional MIME types (some STAC endpoints return JSON with incorrect Content-Type)
-        additionalMimeTypes: ['application/geo+json', 'text/plain', 'binary/octet-stream', 'application/octet-stream'],
-        
-        async requestHandler({ request, json, body, crawler, log }) {
-            results.stats.totalRequests++;
-            globalStats.increment('totalRequests');
-            const depth = request.userData?.depth || 0;
-            const indent = '  '.repeat(depth);
-            
-            // Fallback: manually parse JSON if Crawlee's automatic parsing failed
-            if (!json && body) {
+            // A URL handled in this domain crawl that shows up again (re-enqueued by another
+            // parent, or left over because Crawlee dropped it as duplicate) is done: remove it
+            const duplicates = batch.filter(item => handledUrls.has(handledUrlKey(item.url)));
+            if (duplicates.length > 0) {
+                skipped += duplicates.length;
                 try {
-                    const bodyStr = typeof body === 'string' ? body : body.toString('utf8');
-                    json = JSON.parse(bodyStr);
-                    log.debug(`${indent}Manually parsed JSON for ${request.url} (${bodyStr.length} bytes)`);
-                } catch (parseError) {
-                    log.warning(`${indent}Failed to parse response body as JSON: ${parseError.message}`);
+                    await db.removeQueueEntriesByIds(duplicates.map(item => item.id));
+                } catch (err) {
+                    log.warning(`[QUEUE] Failed to remove ${duplicates.length} handled URLs from DB queue: ${err.message}`);
                 }
-            }
-            
-            try {
-                // Route based on request label
-                if (request.label === 'CATALOG') {
-                    await handleCatalog({ request, json, crawler, log, indent, results, config });
-                } else if (request.label === 'COLLECTIONS') {
-                    await handleCollections({ request, json, crawler, log, indent, results });
-                }
-                
-                results.stats.successfulRequests++;
-                globalStats.increment('successfulRequests');
-                await ensureDbQueueBuffer(crawler, log);
-            } catch (error) {
-                log.error(`${indent}Error handling ${request.label} at ${request.url}: ${error.message}`);
-                throw error;
-            }
-        },
-        
-        async failedRequestHandler({ request, error, log }) {
-            results.stats.failedRequests++;
-            globalStats.increment('failedRequests');
-            const depth = request.userData?.depth || 0;
-            const indent = '  '.repeat(depth);
-            const catalogId = request.userData?.catalogId || 'unknown';
-            
-            if (error.message.includes('STAC validation')) {
-                log.info(`${indent}[STAC VALIDATION FAILED] ${catalogId} at ${request.url}`);
-                log.info(`${indent}   Reason: ${error.message}`);
-                results.stats.nonCompliant++;
-                globalStats.increment('nonCompliant');
-            } else if (error.message.includes('timeout')) {
-                log.warning(`${indent}[TIMEOUT] ${catalogId} at ${request.url}`);
-            } else if (error.message.includes('ENOTFOUND') || error.message.includes('ECONNREFUSED')) {
-                log.warning(`${indent}[CONNECTION FAILED] ${catalogId} at ${request.url}`);
-            } else if (error.statusCode === 429) {
-                const retryAfter = error.response?.headers?.['retry-after'] || 'unknown';
-                log.warning(`${indent}[RATE LIMITED] ${catalogId} at ${request.url} - Retry-After: ${retryAfter}s`);
-            } else if (error.code === 'ERR_NON_2XX_3XX_RESPONSE') {
-                log.warning(`${indent}[HTTP ERROR] ${catalogId} at ${request.url} - Status: ${error.statusCode}`);
-            } else {
-                log.warning(`${indent}[FAILED] ${catalogId} at ${request.url}`);
-                log.warning(`${indent}   Error: ${error.message}`);
             }
 
-            // Retries are exhausted: the URL is done for this run, so it must not stay in the DB
-            // queue (it is rediscovered from the source root in the next full re-crawl)
-            try {
-                await db.removeFromCollectionQueue(request.url);
-            } catch (err) {
-                log.warning(`${indent}Failed to remove failed URL from queue: ${err.message}`);
+            const requests = batch
+                .filter(item => !handledUrls.has(handledUrlKey(item.url)))
+                .map((item, idx) => ({
+                    url: item.url,
+                    label: getCatalogQueueLabel(item.url),
+                    userData: {
+                        depth: 0,
+                        catalogId: `queued-collection-${idx}`,
+                        catalogSlug: item.slug || null,
+                        crawllogCatalogId: item.crawllogCatalogId || null
+                    }
+                }));
+
+            if (requests.length > 0) {
+                await crawler.addRequests(requests);
+                added += requests.length;
             }
         }
-    }, crawleeConfig);
+
+        if (added > 0 || skipped > 0) {
+            log.info(`[QUEUE] Pulled ${added} URLs from DB queue (pending: ${pending}, skipped ${skipped} already handled)`);
+        }
+    }
+
+    // One fresh crawler (and with it a fresh in-memory request queue) per round. Own Crawlee
+    // configuration per crawler: with the global configuration all crawlers of the process share
+    // ONE default request queue, which remembers every URL ever handled.
+    function createRoundCrawler(round) {
+        const storageDir = `/tmp/crawlee-catalog-${safeDomain}-r${round}-${Date.now()}-${Math.random().toString(36).slice(2)}`;
+        const crawleeConfig = new Configuration({ storageDir, persistStorage: false });
+        return new HttpCrawler({
+            requestHandlerTimeoutSecs: timeoutSecs,
+
+            // Rate limiting
+            maxRequestsPerMinute: rateLimits.maxRequestsPerMinute,
+            maxRequestRetries: config.maxRequestRetries || 3,
+
+            // High concurrency for throughput
+            maxConcurrency: concurrency,
+
+            // End of the round: the crawler stops after this many handled requests
+            maxRequestsPerCrawl: roundMaxRequests,
+
+            // Reduce periodic statistics logging (we have our own end statistics)
+            statisticsOptions: {
+                logIntervalSecs: 60,
+            },
+
+            // Accept additional MIME types (some STAC endpoints return JSON with incorrect Content-Type)
+            additionalMimeTypes: ['application/geo+json', 'text/plain', 'binary/octet-stream', 'application/octet-stream'],
+
+            async requestHandler({ request, json, body, crawler, log }) {
+                results.stats.totalRequests++;
+                globalStats.increment('totalRequests');
+                const depth = request.userData?.depth || 0;
+                const indent = '  '.repeat(depth);
+
+                // Fallback: manually parse JSON if Crawlee's automatic parsing failed
+                if (!json && body) {
+                    try {
+                        const bodyStr = typeof body === 'string' ? body : body.toString('utf8');
+                        json = JSON.parse(bodyStr);
+                        log.debug(`${indent}Manually parsed JSON for ${request.url} (${bodyStr.length} bytes)`);
+                    } catch (parseError) {
+                        log.warning(`${indent}Failed to parse response body as JSON: ${parseError.message}`);
+                    }
+                }
+
+                try {
+                    // Route based on request label
+                    if (request.label === 'CATALOG') {
+                        await handleCatalog({ request, json, crawler, log, indent, results, config });
+                    } else if (request.label === 'COLLECTIONS') {
+                        await handleCollections({ request, json, crawler, log, indent, results });
+                    }
+
+                    results.stats.successfulRequests++;
+                    globalStats.increment('successfulRequests');
+                    markHandled(request.url);
+
+                    // The URL is done for this cycle. The handlers remove it from the DB queue on
+                    // their main path, but not on every early return (e.g. max depth, invalid
+                    // collections response): a row left behind would be crawled in every round again
+                    try {
+                        await db.removeFromCollectionQueue(request.url);
+                    } catch (err) {
+                        log.warning(`${indent}Failed to remove URL from queue: ${err.message}`);
+                    }
+
+                    if (isShutdownRequested()) {
+                        // Stop the round now: unprocessed URLs stay in the DB queue for the next run
+                        crawler.stop('Shutdown requested, stopping the round');
+                        return;
+                    }
+                    await ensureDbQueueBuffer(crawler, log);
+                } catch (error) {
+                    log.error(`${indent}Error handling ${request.label} at ${request.url}: ${error.message}`);
+                    throw error;
+                }
+            },
+
+            async failedRequestHandler({ request, error, log }) {
+                results.stats.failedRequests++;
+                globalStats.increment('failedRequests');
+                const depth = request.userData?.depth || 0;
+                const indent = '  '.repeat(depth);
+                const catalogId = request.userData?.catalogId || 'unknown';
+
+                if (error.message.includes('STAC validation')) {
+                    log.info(`${indent}[STAC VALIDATION FAILED] ${catalogId} at ${request.url}`);
+                    log.info(`${indent}   Reason: ${error.message}`);
+                    results.stats.nonCompliant++;
+                    globalStats.increment('nonCompliant');
+                } else if (error.message.includes('timeout')) {
+                    log.warning(`${indent}[TIMEOUT] ${catalogId} at ${request.url}`);
+                } else if (error.message.includes('ENOTFOUND') || error.message.includes('ECONNREFUSED')) {
+                    log.warning(`${indent}[CONNECTION FAILED] ${catalogId} at ${request.url}`);
+                } else if (error.statusCode === 429) {
+                    const retryAfter = error.response?.headers?.['retry-after'] || 'unknown';
+                    log.warning(`${indent}[RATE LIMITED] ${catalogId} at ${request.url} - Retry-After: ${retryAfter}s`);
+                } else if (error.code === 'ERR_NON_2XX_3XX_RESPONSE') {
+                    log.warning(`${indent}[HTTP ERROR] ${catalogId} at ${request.url} - Status: ${error.statusCode}`);
+                } else {
+                    log.warning(`${indent}[FAILED] ${catalogId} at ${request.url}`);
+                    log.warning(`${indent}   Error: ${error.message}`);
+                }
+
+                markHandled(request.url);
+
+                // Retries are exhausted: the URL is done for this run, so it must not stay in the DB
+                // queue (it is rediscovered from the source root in the next full re-crawl)
+                try {
+                    await db.removeFromCollectionQueue(request.url);
+                } catch (err) {
+                    log.warning(`${indent}Failed to remove failed URL from queue: ${err.message}`);
+                }
+            }
+        }, crawleeConfig);
+    }
 
     // Seed the crawler with catalog requests for this domain
     const initialRequests = catalogs
@@ -223,25 +319,56 @@ async function crawlSingleDomain(catalogs, domain, config = {}) {
             }
         }));
 
-    await crawler.addRequests(initialRequests);
-
-    await ensureDbQueueBuffer(crawler, crawleeLog);
-    
     // Register domain as active in global stats
     globalStats.domainStarted(domain);
-    
-    console.log(`  [${domain}] Starting: ${initialRequests.length} catalogs, max ${rateLimits.maxRequestsPerMinute} req/min, ${concurrency} concurrent`);
-    try {
-        await crawler.run();
-    } finally {
-        // Free the in-memory queue of this domain (it holds every handled request)
-        await crawler.requestQueue?.drop().catch(() => {});
+
+    console.log(`  [${domain}] Starting: ${initialRequests.length} catalogs, max ${rateLimits.maxRequestsPerMinute} req/min, ${concurrency} concurrent, ${roundMaxRequests} requests per round`);
+
+    let round = 0;
+    let interrupted = false;
+    while (true) {
+        round++;
+        roundHandled = 0;
+        lastClaimedQueueId = 0;
+        const roundStart = Date.now();
+        const crawler = createRoundCrawler(round);
+
+        // Seeds only in the first round; later rounds continue from the DB queue
+        if (round === 1 && initialRequests.length > 0) {
+            await crawler.addRequests(initialRequests);
+        }
+        await ensureDbQueueBuffer(crawler, crawleeLog);
+
+        try {
+            await crawler.run();
+        } finally {
+            // Free the in-memory queue of this round (it holds every handled request)
+            await crawler.requestQueue?.drop().catch(() => {});
+        }
+
+        // Save the collections of this round before the next one starts
+        const flush = await flushCollectionsToDb(results, crawleeLog, true);
+        results.stats.collectionsSaved += flush.saved;
+        results.stats.collectionsFailed += flush.failed;
+
+        const minutes = (Date.now() - roundStart) / 60000;
+        const perMinute = minutes > 0 ? Math.round(roundHandled / minutes) : 0;
+        console.log(`  [${domain}] [ROUND ${round}] ${roundHandled} requests in ${Math.round(minutes)} min (${perMinute}/min), ${handledUrls.size} URLs handled in total, ${memoryStatus()}`);
+
+        // Fewer requests than the round limit: the crawler stopped because the queue was empty
+        if (roundHandled < roundMaxRequests) {
+            if (isShutdownRequested()) interrupted = true;
+            break;
+        }
+        if (isShutdownRequested()) {
+            interrupted = true;
+            break;
+        }
     }
-    
-    // Flush any remaining collections to database
-    const finalFlush = await flushCollectionsToDb(results, crawleeLog, true);
-    results.stats.collectionsSaved += finalFlush.saved;
-    results.stats.collectionsFailed += finalFlush.failed;
+
+    if (interrupted) {
+        console.log(`  [${domain}] Stopped in round ${round} (shutdown requested). Not marked as completed, continues from the DB queue on the next run.`);
+    }
 
     // A source that had something to crawl but where not a single request was handled was not
     // crawled at all (e.g. requests dropped by the queue) -> do not mark it as completed,
@@ -252,9 +379,10 @@ async function crawlSingleDomain(catalogs, domain, config = {}) {
         console.warn(`  [${domain}] WARNING: no request was handled, sources are NOT marked as completed`);
     }
 
-    // crawler.run() only returns once this domain's queue is drained, so every source of this
-    // domain is completely crawled -> record it in the crawl cycle (resume after container stop)
-    if (config.cycleId && !nothingCrawled) {
+    // The rounds only end without interruption once this domain's queue is drained, so every
+    // source of this domain is completely crawled -> record it in the crawl cycle (resume after
+    // container stop)
+    if (config.cycleId && !nothingCrawled && !interrupted) {
         try {
             await db.markSourcesCompleted(config.cycleId, catalogs.map(item => item.crawllogCatalogId));
         } catch (err) {

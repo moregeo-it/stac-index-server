@@ -15,11 +15,13 @@
  * @module scheduler
  */
 
+import v8 from 'node:v8';
 import dotenv from 'dotenv';
 import { crawler, requestShutdown, resetShutdownFlag } from './index.js';
 import { formatDuration } from './utils/time.js';
 import { parseCliArgs } from './utils/cli.js';
 import db from './utils/db.js';
+import globalStats from './utils/globalStats.js';
 
 dotenv.config();
 
@@ -331,6 +333,35 @@ const onSignal = (signal) => {
 };
 
 /**
+ * Minutes between two [STATUS] lines in the log (0 disables them)
+ * @type {number}
+ */
+const STATUS_INTERVAL_MINUTES = parseInt(process.env.CRAWL_STATUS_INTERVAL_MINUTES ?? '10', 10);
+
+/**
+ * Logs one short line with memory and throughput every STATUS_INTERVAL_MINUTES. With log
+ * rotation older lines are deleted, so this line is what shows how close the process is to its
+ * heap limit (crashes with "JavaScript heap out of memory" are preceded by a growing heap).
+ */
+function startStatusLog() {
+    if (!(STATUS_INTERVAL_MINUTES > 0)) return;
+    const heapLimitMb = Math.round(v8.getHeapStatistics().heap_size_limit / 1048576);
+    let lastRequests = globalStats.getStats().totalRequests || 0;
+    const timer = setInterval(() => {
+        const { heapUsed, rss } = process.memoryUsage();
+        const stats = globalStats.getStats();
+        const requests = stats.totalRequests || 0;
+        // The counter starts over with every crawl run
+        const delta = requests >= lastRequests ? requests - lastRequests : requests;
+        lastRequests = requests;
+        console.log(`[STATUS] ${new Date().toISOString()} heap ${Math.round(heapUsed / 1048576)}/${heapLimitMb} MB, `
+            + `rss ${Math.round(rss / 1048576)} MB, ${Math.round(delta / STATUS_INTERVAL_MINUTES)} req/min, `
+            + `active domains ${stats.activeDomains}, completed ${stats.completedDomains}/${stats.totalDomains}`);
+    }, STATUS_INTERVAL_MINUTES * 60000);
+    timer.unref();
+}
+
+/**
  * Start the scheduler
  */
 const startScheduler = async () => {
@@ -363,6 +394,7 @@ const startScheduler = async () => {
     }
 
     console.log('Scheduler is running. Press Ctrl+C to stop.\n');
+    startStatusLog();
     await loop();
 };
 
