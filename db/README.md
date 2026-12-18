@@ -136,6 +136,20 @@ All scripts in the `./init/` folder are automatically executed on first start in
 | `07_tables_stac_index.sql` | Creates STAC Index tables (`catalogs`, `ecosystem`, `tutorials`) |
 | `08_tables_crawl_cycle.sql` | Creates `crawl_cycle` / `crawl_cycle_source` for the resumable weekly full re-crawl |
 | `09_collection_catalog_link.sql` | Adds `collection.crawllog_catalog_id`: the registered catalog/API a collection was crawled from |
+| `10_crawler_lookup_indexes.sql` | Indexes for the crawler's lookups: `collection.source_url` and `crawllog_collection (crawllog_catalog_id, id)` |
+
+### Adding the crawler lookup indexes to an existing database
+
+Without them every collection the crawler visits causes a sequential scan over the whole `collection` table, so crawling slows down as the table grows. On a running database create them with `CONCURRENTLY`, which blocks neither crawler nor API (each statement on its own, not inside a transaction):
+
+```bash
+docker exec -i stac_db sh -c 'psql -U "$POSTGRES_USER" -d "$POSTGRES_DB"' <<'SQL'
+CREATE INDEX CONCURRENTLY IF NOT EXISTS idx_collection_source_url ON collection (source_url);
+CREATE INDEX CONCURRENTLY IF NOT EXISTS idx_crawllog_collection_catalog_id ON crawllog_collection (crawllog_catalog_id, id);
+SQL
+```
+
+If a concurrent build is interrupted it leaves an `INVALID` index behind: drop it and run the statement again.
 
 ### Linking collections to their catalog (existing database)
 
