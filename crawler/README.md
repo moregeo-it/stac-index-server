@@ -590,6 +590,8 @@ The crawler operates in two modes: **static catalog crawling** and **STAC API cr
    - `rel=child` - Navigate to child catalogs/collections
    - `rel=item` - Skip (items are not processed, only collections)
    - `rel=self` - Used to determine the source URL
+6. **Items linked as children**: Some catalogs (e.g. the PGC strips) link their Items with `rel=child`. An Item response is not an error and is not retried. Queued URLs are grouped by directory: of an unknown directory only 3 are requested first, the rest waits. If all 3 are Items, the waiting URLs and every URL of that directory found later are removed from the queue without a request. If one of them is a Catalog or Collection, the directory is crawled normally. The `[ROUND n]` and `Finished` log lines report how many Item URLs were skipped.
+7. **`/collections` guess**: Without a `rel=data`/`rel=collections` link, `<dir>/collections` is only tried for the root URL of a source, not for nested catalogs.
 
 #### STAC API Crawling
 

@@ -19,8 +19,11 @@ import db from './db.js';
  * @param {string} indent - Indentation for logging
  * @param {string} catalogSlug - Slug of the source catalog for unique ID generation
  * @param {number} crawllogCatalogId - ID from crawllog_catalog for linking collections
+ * @param {Object} [options]
+ * @param {boolean} [options.allowFallback=true] - Guess <dir>/collections when the catalog has no
+ *   rel="data"/"collections" link. Only useful for the root of a source.
  */
-export async function tryCollectionEndpoints(stacCatalog, baseUrl, catalogId, depth, crawler, log, indent, catalogSlug = null, crawllogCatalogId = null) {
+export async function tryCollectionEndpoints(stacCatalog, baseUrl, catalogId, depth, crawler, log, indent, catalogSlug = null, crawllogCatalogId = null, { allowFallback = true } = {}) {
     let collectionUrl = null;
 
     // Try to find collection endpoint from STAC links (proper STAC discovery)
@@ -59,6 +62,11 @@ export async function tryCollectionEndpoints(stacCatalog, baseUrl, catalogId, de
                 log.warning(`${indent}Error resolving collection link: ${err.message}`);
             }
         }
+    }
+
+    if (!collectionUrl && !allowFallback) {
+        log.debug(`${indent}No collection link found, not guessing /collections for nested catalog ${catalogId}`);
+        return;
     }
 
     // Fallback: if no link found, try the standard /collections endpoint

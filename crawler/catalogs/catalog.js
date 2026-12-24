@@ -17,6 +17,7 @@ import {
 import globalStats from '../utils/globalStats.js';
 import { isShutdownRequested } from '../index.js';
 import db from '../utils/db.js';
+import { ItemDirectoryFilter } from '../utils/itemDirectoryFilter.js';
 
 /**
  * Default number of handled requests after which a domain crawler is replaced by a fresh one
@@ -92,6 +93,42 @@ async function crawlSingleDomain(catalogs, domain, config = {}) {
     const DB_QUEUE_LOW_WATERMARK = 100;
     const DB_QUEUE_BATCH_SIZE = 900;
     const domainCatalogIds = catalogs.map(catalog => catalog.crawllogCatalogId).filter(Boolean);
+    // Root URLs of the sources of this domain: only there /collections is guessed (see handleCatalog)
+    const sourceRootUrls = new Set(catalogs.map(catalog => catalog.url));
+
+    // Items linked as rel="child" are recognized by directory and dropped without a request
+    const itemFilter = new ItemDirectoryFilter();
+    let currentCrawler = null;
+
+    function queueEntryToRequest(item, idx) {
+        return {
+            url: item.url,
+            label: getCatalogQueueLabel(item.url),
+            userData: {
+                depth: 0,
+                catalogId: `queued-collection-${idx}`,
+                catalogSlug: item.slug || null,
+                crawllogCatalogId: item.crawllogCatalogId || null,
+                isSourceRoot: sourceRootUrls.has(item.url)
+            }
+        };
+    }
+
+    // Report what a requested URL was: requests the URLs of its directory that waited for it,
+    // or removes them from the DB queue if the directory holds Items
+    async function resolveDirectory(url, kind, log) {
+        const { release, drop } = itemFilter.resolve(url, kind);
+        if (drop.length > 0) {
+            try {
+                await db.removeQueueEntriesByIds(drop.map(item => item.id));
+            } catch (err) {
+                log.warning(`[QUEUE] Failed to remove ${drop.length} Item URLs from DB queue: ${err.message}`);
+            }
+        }
+        if (release.length > 0 && currentCrawler) {
+            await currentCrawler.addRequests(release.map(queueEntryToRequest));
+        }
+    }
 
     function getCatalogQueueLabel(url) {
         if (typeof url === 'string' && /\/collections\/?$/.test(url)) {
@@ -142,6 +179,7 @@ async function crawlSingleDomain(catalogs, domain, config = {}) {
         // crawler would stop with work left in the DB queue
         let added = 0;
         let skipped = 0;
+        let skippedItems = 0;
         while (added === 0) {
             const batch = await db.claimCollectionQueueBatch({
                 limit: toFetch,
@@ -164,18 +202,26 @@ async function crawlSingleDomain(catalogs, domain, config = {}) {
                 }
             }
 
-            const requests = batch
-                .filter(item => !handledUrls.has(handledUrlKey(item.url)))
-                .map((item, idx) => ({
-                    url: item.url,
-                    label: getCatalogQueueLabel(item.url),
-                    userData: {
-                        depth: 0,
-                        catalogId: `queued-collection-${idx}`,
-                        catalogSlug: item.slug || null,
-                        crawllogCatalogId: item.crawllogCatalogId || null
-                    }
-                }));
+            // Items linked as children: only a few probes per directory are requested, the rest
+            // waits for them (deferred) or is dropped once the directory is known to hold Items
+            const toAdd = [];
+            const itemIds = [];
+            for (const item of batch) {
+                if (handledUrls.has(handledUrlKey(item.url))) continue;
+                const decision = sourceRootUrls.has(item.url) ? 'add' : itemFilter.admit(item);
+                if (decision === 'add') toAdd.push(item);
+                else if (decision === 'skip') itemIds.push(item.id);
+            }
+            if (itemIds.length > 0) {
+                skippedItems += itemIds.length;
+                try {
+                    await db.removeQueueEntriesByIds(itemIds);
+                } catch (err) {
+                    log.warning(`[QUEUE] Failed to remove ${itemIds.length} Item URLs from DB queue: ${err.message}`);
+                }
+            }
+
+            const requests = toAdd.map(queueEntryToRequest);
 
             if (requests.length > 0) {
                 await crawler.addRequests(requests);
@@ -183,8 +229,8 @@ async function crawlSingleDomain(catalogs, domain, config = {}) {
             }
         }
 
-        if (added > 0 || skipped > 0) {
-            log.info(`[QUEUE] Pulled ${added} URLs from DB queue (pending: ${pending}, skipped ${skipped} already handled)`);
+        if (added > 0 || skipped > 0 || skippedItems > 0) {
+            log.info(`[QUEUE] Pulled ${added} URLs from DB queue (pending: ${pending}, skipped ${skipped} already handled, ${skippedItems} Items, ${itemFilter.deferredCount} waiting for probes)`);
         }
     }
 
@@ -234,8 +280,9 @@ async function crawlSingleDomain(catalogs, domain, config = {}) {
 
                 try {
                     // Route based on request label
+                    let kind = 'stac';
                     if (request.label === 'CATALOG') {
-                        await handleCatalog({ request, json, crawler, log, indent, results, config });
+                        kind = await handleCatalog({ request, json, crawler, log, indent, results, config }) || 'stac';
                     } else if (request.label === 'COLLECTIONS') {
                         await handleCollections({ request, json, crawler, log, indent, results });
                     }
@@ -243,6 +290,7 @@ async function crawlSingleDomain(catalogs, domain, config = {}) {
                     results.stats.successfulRequests++;
                     globalStats.increment('successfulRequests');
                     markHandled(request.url);
+                    await resolveDirectory(request.url, kind, log);
 
                     // The URL is done for this cycle. The handlers remove it from the DB queue on
                     // their main path, but not on every early return (e.g. max depth, invalid
@@ -292,6 +340,7 @@ async function crawlSingleDomain(catalogs, domain, config = {}) {
                 }
 
                 markHandled(request.url);
+                await resolveDirectory(request.url, 'failed', log);
 
                 // Retries are exhausted: the URL is done for this run, so it must not stay in the DB
                 // queue (it is rediscovered from the source root in the next full re-crawl)
@@ -315,7 +364,8 @@ async function crawlSingleDomain(catalogs, domain, config = {}) {
                 catalogId: catalog.id,
                 catalogTitle: catalog.title,
                 catalogSlug: catalog.slug,
-                crawllogCatalogId: catalog.crawllogCatalogId  // Pass for linking collections to crawllog_catalog
+                crawllogCatalogId: catalog.crawllogCatalogId,  // Pass for linking collections to crawllog_catalog
+                isSourceRoot: true
             }
         }));
 
@@ -332,6 +382,9 @@ async function crawlSingleDomain(catalogs, domain, config = {}) {
         lastClaimedQueueId = 0;
         const roundStart = Date.now();
         const crawler = createRoundCrawler(round);
+        currentCrawler = crawler;
+        // Probes of the previous round are gone with its crawler; waiting URLs are still in the DB queue
+        itemFilter.resetRound();
 
         // Seeds only in the first round; later rounds continue from the DB queue
         if (round === 1 && initialRequests.length > 0) {
@@ -353,11 +406,17 @@ async function crawlSingleDomain(catalogs, domain, config = {}) {
 
         const minutes = (Date.now() - roundStart) / 60000;
         const perMinute = minutes > 0 ? Math.round(roundHandled / minutes) : 0;
-        console.log(`  [${domain}] [ROUND ${round}] ${roundHandled} requests in ${Math.round(minutes)} min (${perMinute}/min), ${handledUrls.size} URLs handled in total, ${memoryStatus()}`);
+        console.log(`  [${domain}] [ROUND ${round}] ${roundHandled} requests in ${Math.round(minutes)} min (${perMinute}/min), ${handledUrls.size} URLs handled in total, ${itemFilter.skipped} Item URLs skipped in ${itemFilter.itemDirectories} directories, ${memoryStatus()}`);
 
         // Fewer requests than the round limit: the crawler stopped because the queue was empty
         if (roundHandled < roundMaxRequests) {
-            if (isShutdownRequested()) interrupted = true;
+            if (isShutdownRequested()) {
+                interrupted = true;
+                break;
+            }
+            // URLs that still waited for a probe that never finished stay in the DB queue:
+            // another round claims them (probes again). Not after a round without any request.
+            if (itemFilter.deferredCount > 0 && roundHandled > 0) continue;
             break;
         }
         if (isShutdownRequested()) {
@@ -403,7 +462,7 @@ async function crawlSingleDomain(catalogs, domain, config = {}) {
     // Clear catalogs array to free memory
     results.catalogs.length = 0;
     
-    console.log(`  [${domain}] Finished: ${results.stats.collectionsFound} collections, ${results.stats.successfulRequests}/${results.stats.totalRequests} requests`);
+    console.log(`  [${domain}] Finished: ${results.stats.collectionsFound} collections, ${results.stats.successfulRequests}/${results.stats.totalRequests} requests, ${results.stats.itemsFetched || 0} Items requested, ${itemFilter.skipped} Item URLs skipped without request`);
 
     return results;
 }

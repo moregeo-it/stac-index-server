@@ -167,6 +167,7 @@ async function checkAndFlush(results, log) {
  * @param {string} context.indent - Indentation for logging
  * @param {Object} context.results - Results object to store data
  * @param {Object} context.config - Configuration object with maxDepth
+ * @returns {Promise<'item'|'stac'>} 'item' if the URL is a STAC Item (nothing to crawl), otherwise 'stac'
  */
 export async function handleCatalog({ request, json, crawler, log, indent, results, config = {} }) {
     const depth = request.userData?.depth || 0;
@@ -174,6 +175,14 @@ export async function handleCatalog({ request, json, crawler, log, indent, resul
     const catalogSlug = request.userData?.catalogSlug || null;
     const crawllogCatalogId = request.userData?.crawllogCatalogId || null;
     const maxDepth = config.maxDepth || 0; // 0 = unlimited
+
+    // Some static catalogs link their Items with rel="child". An Item holds no collections or
+    // children: done. Not an error, so it is neither retried nor saved or probed as a catalog.
+    if (json && typeof json === 'object' && json.type === 'Feature') {
+        results.stats.itemsFetched = (results.stats.itemsFetched || 0) + 1;
+        log.debug(`${indent}Skipping STAC Item linked as child: ${request.url}`);
+        return 'item';
+    }
     
     log.info(`${indent}Processing catalog: ${catalogId} (depth: ${depth}${maxDepth > 0 ? `/${maxDepth}` : ''})`);
     
@@ -268,7 +277,7 @@ export async function handleCatalog({ request, json, crawler, log, indent, resul
             } catch (err) {
                 log.warning(`${indent}Failed to mark catalog as crawled: ${err.message}`);
             }
-            return;
+            return 'stac';
         }
         
         const collection = normalizeCollection(stacCatalog, results.collections.length);
@@ -289,8 +298,12 @@ export async function handleCatalog({ request, json, crawler, log, indent, resul
     } else {
         // Only try /collections endpoint for Catalogs, not Collections
         // Static STAC catalogs don't have /collections endpoints - they use rel="child" links
-        // STAC APIs have /collections endpoints and advertise them via rel="data" or rel="collections"
-        await tryCollectionEndpoints(stacCatalog, request.url, catalogId, depth, crawler, log, indent, catalogSlug, crawllogCatalogId);
+        // STAC APIs have /collections endpoints and advertise them via rel="data" or rel="collections".
+        // Guessing <dir>/collections without such a link only makes sense for the root of a source:
+        // nested catalogs of static catalogs never have one (one useless request per catalog).
+        await tryCollectionEndpoints(stacCatalog, request.url, catalogId, depth, crawler, log, indent, catalogSlug, crawllogCatalogId, {
+            allowFallback: request.userData?.isSourceRoot === true
+        });
     }
     
     // Extract and enqueue child catalog links using stac-js
@@ -312,7 +325,7 @@ export async function handleCatalog({ request, json, crawler, log, indent, resul
                 } catch (err) {
                     log.warning(`${indent}Failed to mark catalog as crawled: ${err.message}`);
                 }
-                return;
+                return 'stac';
             }
             
             // Log first child link structure for debugging
@@ -423,6 +436,7 @@ export async function handleCatalog({ request, json, crawler, log, indent, resul
     
     // Help garbage collector by dereferencing large objects
     stacCatalog = null;
+    return 'stac';
 }
 
 /**
